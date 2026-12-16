@@ -371,7 +371,8 @@ export const ALPHAFOLD3 = Object.freeze({
   chaiTemplates: false,
   recycleFromInit: false,
   mlpDistogram: false,
-  noTemplateEmbedder: false,
+  rnaTemplateEmbedder: false,
+  contactMapModule: false,
   nucleicUnknownRepC1: false,
   rnaPtm: false,
   defaultRecycles: null,
@@ -552,7 +553,8 @@ export const OPENBIND0 = Object.freeze({
   chaiTemplates: false,
   recycleFromInit: false,
   mlpDistogram: false,
-  noTemplateEmbedder: false,
+  rnaTemplateEmbedder: false,
+  contactMapModule: false,
   nucleicUnknownRepC1: false,
   rnaPtm: false,
   defaultRecycles: null,
@@ -800,7 +802,8 @@ export const OPENDDE = Object.freeze({
   chaiTemplates: false,
   recycleFromInit: false,
   mlpDistogram: false,
-  noTemplateEmbedder: false,
+  rnaTemplateEmbedder: false,
+  contactMapModule: false,
   nucleicUnknownRepC1: false,
   rnaPtm: false,
   defaultRecycles: null,
@@ -1056,7 +1059,8 @@ export const PROTENIX2 = Object.freeze({
   chaiTemplates: false,
   recycleFromInit: false,
   mlpDistogram: false,
-  noTemplateEmbedder: false,
+  rnaTemplateEmbedder: false,
+  contactMapModule: false,
   nucleicUnknownRepC1: false,
   rnaPtm: false,
   defaultRecycles: null,
@@ -1325,7 +1329,8 @@ export const BOLTZ2 = Object.freeze({
   chaiTemplates: false,
   recycleFromInit: false,
   mlpDistogram: false,
-  noTemplateEmbedder: false,
+  rnaTemplateEmbedder: false,
+  contactMapModule: false,
   nucleicUnknownRepC1: false,
   rnaPtm: false,
   defaultRecycles: null,
@@ -1501,7 +1506,8 @@ export const INTELLIFOLD2 = Object.freeze({
   chaiTemplates: false,
   recycleFromInit: false,
   mlpDistogram: false,
-  noTemplateEmbedder: false,
+  rnaTemplateEmbedder: false,
+  contactMapModule: false,
   nucleicUnknownRepC1: false,
   rnaPtm: false,
   defaultRecycles: null,
@@ -1757,7 +1763,8 @@ export const ROSETTAFOLD3 = Object.freeze({
   chaiTemplates: false,
   recycleFromInit: false,
   mlpDistogram: false,
-  noTemplateEmbedder: false,
+  rnaTemplateEmbedder: false,
+  contactMapModule: false,
   nucleicUnknownRepC1: false,
   rnaPtm: false,
   defaultRecycles: null,
@@ -1905,7 +1912,8 @@ export const CHAI1 = Object.freeze({
   chaiTemplates: true,
   recycleFromInit: true,
   mlpDistogram: true,
-  noTemplateEmbedder: false,
+  rnaTemplateEmbedder: false,
+  contactMapModule: false,
   nucleicUnknownRepC1: false,
   rnaPtm: false,
   defaultRecycles: null,
@@ -1944,11 +1952,9 @@ export const MOL1 = Object.freeze({
 
 /**
  * Nucleo (`nucleo_post_casp` v1.0.3, Stanford/HHMI/NVIDIA, Apache 2.0): Protenix v1.0.0 backbone (c_s=384, c_z=128,
- * c_m=64) fine-tuned for RNA & nucleic-acid 3D co-folding.
- *
- * Core unconditioned bundle omits RnaTemplateEmbedder (`empty_returns_zero=True` -> exact no-op when unconditioned),
- * ContactMapModule (skipped when no contact map is passed), and ChemicalMappingHead. Upstream defaults are N_cycle=10
- * (`defaultRecycles: 9`, ten trunk passes) and N_step=200 (`defaultSteps: 200`).
+ * c_m=64) fine-tuned for RNA & nucleic-acid 3D co-folding, with RnaTemplateEmbedder (`empty_returns_zero=True`,
+ * C1' distance templates) and ContactMapModule (dot-bracket secondary structure, pseudoknots, and explicit contact
+ * pairs). Upstream defaults are N_cycle=10 (`defaultRecycles: 9`, ten trunk passes) and N_step=200 (`defaultSteps: 200`).
  */
 export const NUCLEO1 = Object.freeze({
   ...PROTENIX2,
@@ -1958,6 +1964,7 @@ export const NUCLEO1 = Object.freeze({
   entityKey: "chain",
   familyMsa: "nucleo",
   protenixUnpairedMsa: false,
+  constraintFamily: "nucleo",
   nucleicUnknownRepC1: true,
   // (core nucleo1 bundle carries 447-wide target_feat with no protenix_dn sidecar rows; MSA_PERM_34[31] == 30 already
   // maps AF3 MSA slot 31 to Nucleo's trained DN column, so protenixDnClass stays inherited as true from PROTENIX2)
@@ -1965,7 +1972,8 @@ export const NUCLEO1 = Object.freeze({
   rnaPtm: true,
   defaultRecycles: 9,
   defaultSteps: 200,
-  noTemplateEmbedder: true,
+  rnaTemplateEmbedder: true,
+  contactMapModule: true,
   fusedTemplateEmbedder: false,
   fusedTemplateLayout: null,
   emptyTemplateAatype: null,

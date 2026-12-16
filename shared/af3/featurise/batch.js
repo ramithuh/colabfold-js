@@ -12,7 +12,7 @@ import {
   applyBoltzMsa, applyProtenixMsa, applyNucleoMsa, applyRf3Msa,
   boltzChainMsa, perChainTexts, pxAlignedWidthMatches, pxPairedFits, rf3ModificationKeys, splitMerged,
 } from "./family-msa.js";
-import { applyConstraints } from "./constraints.js";
+import { applyConstraints, normalizeSecondaryStructure } from "./constraints.js";
 import { mergeRowAlignedChainA3ms } from "../../input/chains.js";
 
 /**
@@ -363,7 +363,11 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
   }
   // 🔴 THE JOB'S POCKET AND CONTACT CONSTRAINTS, built on the finished batch as the family's own featuriser builds them,
   // or refused by a family trained on neither (constraints.js). `constraints` are resolved: asym numbers, not letters.
-  applyConstraints(batch, options.constraints, options.constraintFamily ?? null, options.modelName);
+  const ss = normalizeSecondaryStructure(options.secondaryStructure);
+  const constraints = ss !== undefined
+    ? [...(options.constraints ?? []), { kind: "secondaryStructure", dotBracket: ss }]
+    : options.constraints;
+  applyConstraints(batch, constraints, options.constraintFamily ?? null, options.modelName);
   // 🔴 OpenDDE WITH NO ALIGNMENT (make_dummy_feature, both releases): the query row is argmax(restype) and the profile
   // the restype one-hot - a CCD-typed ligand's class included (A3P's atoms read RNA A, 22), where the featuriser's
   // query row keeps the chain's letter and a ligand UNK. Measured against OpenDDE 1.1.0 and 2.0.0 (colabfold-cpp #52,
