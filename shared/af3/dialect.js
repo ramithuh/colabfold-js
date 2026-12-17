@@ -1903,6 +1903,7 @@ export const NUCLEO1 = Object.freeze({
   recycleMcDropoutOdds: null,
   entityKey: "chain",
   familyMsa: "nucleo",
+  protenixUnpairedMsa: false,
   nucleicUnknownRepC1: true,
   rnaPtm: true,
   defaultRecycles: 9,
