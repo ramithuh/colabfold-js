@@ -16,6 +16,7 @@ import { createConfidenceShaders } from "../webgpu/af3/confidence/confidence.js"
 import { featuriseProtein } from "../shared/af3/featurise/featurise.js";
 import { af3BatchFromA3m } from "../shared/af3/featurise/batch.js";
 import { applyNucleoMsa, applyProtenixMsa } from "../shared/af3/featurise/family-msa.js";
+import { mergeJobAlignments, mergeRowAlignedChainA3ms } from "../shared/input/chains.js";
 import { templateWeights } from "../shared/af3/weights/weights.js";
 import {
   af3TmScores, chainTmInfo, interfaceTmTerm, tmPerBinFor, tmScoreD0, tmScoreRnaD0, tmTermsFromLogits,
@@ -52,6 +53,7 @@ describe("nucleo1 dialect and aliases", () => {
     assert.equal(NUCLEO1.recycleMcDropoutOdds, null);
     assert.equal(NUCLEO1.entityKey, "chain");
     assert.equal(NUCLEO1.familyMsa, "nucleo");
+    assert.equal(NUCLEO1.protenixUnpairedMsa, false);
     assert.equal(NUCLEO1.nucleicUnknownRepC1, true);
     assert.equal(NUCLEO1.rnaPtm, true);
     assert.equal(NUCLEO1.defaultRecycles, 9);
@@ -246,6 +248,106 @@ describe("dialect-scoped Nucleo MSA handling (RNA-only + single-protein paired m
       { sequence: seqA, kind: "protein", paired: ">wrong\nAAAAAAAAAAAA\n>p1\nACDEFGHIKLMR\n", unpaired: unpairedA },
     ]), true);
     assert.equal(bMisfit.profile[11 * 31 + 1], 0, "misfit paired block is not merged");
+  });
+
+  it("throws loudly when an RNA or mixed alignment is passed to af3BatchFromA3m without msaColumnKinds", () => {
+    const rna = "GGCGUACUGCCGUGGAAACACGGCAGUACGCC";
+    const prot = "MKKVLLVAGSTGIGKAAAKL";
+    const rnaA3m = `>q\n${rna}\n>h1\nAGCGUACUGCCGUGGAAACACGGCAGUACGCU\n`;
+    const protA3m = `>q\n${prot}\n>u1\nAKKVLLVAGSTGIGKAAAKL\n`;
+    const mergedBoth = mergeRowAlignedChainA3ms([rnaA3m, protA3m], { anyLetter: true });
+
+    // Pure RNA without msaColumnKinds must throw instead of silently ignoring RNA rows.
+    assert.throws(
+      () => af3BatchFromA3m(rna, rnaA3m, { ...featuriserDialect(NUCLEO1), chainKinds: ["rna"] }),
+      /wrong aligned length|msaColumnKinds/,
+    );
+    // Merged RNA+protein alignment without msaColumnKinds must throw instead of shifting columns.
+    assert.throws(
+      () => af3BatchFromA3m(`${rna}:${prot}`, mergedBoth, { ...featuriserDialect(NUCLEO1), chainKinds: ["rna", "protein"] }),
+      /wrong aligned length|msaColumnKinds/,
+    );
+    // Protein-only alignment on a protein+RNA or protein+ligand job without msaColumnKinds still works.
+    const ok = af3BatchFromA3m(`${rna}:${prot}`, protA3m, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["rna", "protein"],
+    }).batch;
+    assert.equal(ok.sequences, 3);
+    const okLig = af3BatchFromA3m(prot, protA3m, {
+      ...featuriserDialect(NUCLEO1), ligands: [MG_ION],
+    }).batch;
+    assert.equal(okLig.sequences, 3);
+  });
+
+  it("deduplicates paired blocks and species-pairs unequal-depth UniProt heteromers as upstream Nucleo does", () => {
+    const protA = "MKKVLLVAGSTGIGKAAAKL";
+    const protB = "ACDEFGHIKLMNPQRSTVWY";
+    const rna = "GGCGUACUGCCGUGGAAACACGGCAGUACGCC";
+    const unpA = `>q\n${protA}\n>u1\nMKKVLIVAGSTGIGKAAARL\n`;
+    const unpB = `>q\n${protB}\n>b1\nACDEFGHIKLMNPQRSTVWA\n`;
+    const unpR = `>q\n${rna}\n>r1\nAGCGUACUGCCGUGGAAACACGGCAGUACGCU\n`;
+
+    // Case 15b: duplicate paired rows per chain are deduplicated (first occurrence wins) before species pairing -> 4 rows.
+    const dupPairA = `>q\n${protA}\n>sp|P12345|A_HUMAN\nAKKVLLVAGSTGIGKAAAKL\n>sp|P12346|A_HUMAN\nAKKVLLVAGSTGIGKAAAKL\n>sp|P12347|A_MOUSE\nWKKVLLVAGSTGIGKAAAKL\n`;
+    const dupPairB = `>q\n${protB}\n>sp|Q12345|B_HUMAN\nACDEFGHIKLMNPQRSTVWF\n>sp|Q12346|B_HUMAN\nACDEFGHIKLMNPQRSTVWF\n>sp|Q12347|B_MOUSE\nACDEFGHIKLMNPQRSTVWG\n`;
+    const job15b = mergeJobAlignments(
+      { unpaired: [unpA, unpB, unpR], paired: [dupPairA, dupPairB, null] },
+      [protA, protB, rna],
+      ["protein", "protein", "rna"],
+    );
+    const b15b = af3BatchFromA3m(`${protA}:${protB}:${rna}`, job15b.alignment, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["protein", "protein", "rna"], msaColumnKinds: job15b.msaColumnKinds,
+    }).batch;
+    assert.equal(b15b.sequences, 4, "duplicate paired rows must deduplicate to 4 total rows");
+    assert.equal(b15b.pairedRows, 3);
+    assert.equal(b15b.msa[1 * b15b.tokens + 0], 0);  // row 1: A_HUMAN (A=0)
+    assert.equal(b15b.msa[2 * b15b.tokens + 0], 17); // row 2: A_MOUSE (W=17)
+
+    // Case 16b: unequal depths (4 vs 3) and reversed species order with single-chain MOUSE -> 4 rows, MOUSE dropped.
+    const unalPairA = `>q\n${protA}\n>sp|P12345|A_HUMAN\nAKKVLLVAGSTGIGKAAAKL\n>sp|P12346|A_MOUSE\nWKKVLLVAGSTGIGKAAAKL\n>sp|P12347|A_ECOLI\nFKKVLLVAGSTGIGKAAAKL\n`;
+    const unalPairB = `>q\n${protB}\n>sp|Q12345|B_ECOLI\nACDEFGHIKLMNPQRSTVWF\n>sp|Q12346|B_HUMAN\nACDEFGHIKLMNPQRSTVWG\n`;
+    const job16b = mergeJobAlignments(
+      { unpaired: [unpA, unpB, unpR], paired: [unalPairA, unalPairB, null] },
+      [protA, protB, rna],
+      ["protein", "protein", "rna"],
+    );
+    const b16b = af3BatchFromA3m(`${protA}:${protB}:${rna}`, job16b.alignment, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["protein", "protein", "rna"], msaColumnKinds: job16b.msaColumnKinds,
+    }).batch;
+    assert.equal(b16b.sequences, 4, "unmatched MOUSE must be dropped, not pushed into unpaired");
+    assert.equal(b16b.pairedRows, 3);
+    // Row 1: HUMAN (log(1)+log(2) < log(3)+log(1)): chain A pos 0 = A (0), chain B pos 19 = G (7)
+    assert.equal(b16b.msa[1 * b16b.tokens + 0], 0);
+    assert.equal(b16b.msa[1 * b16b.tokens + 39], 7);
+    // Row 2: ECOLI: chain A pos 0 = F (13), chain B pos 19 = F (13)
+    assert.equal(b16b.msa[2 * b16b.tokens + 0], 13);
+    assert.equal(b16b.msa[2 * b16b.tokens + 39], 13);
+  });
+
+  it("handles Stockholm '.' markers and trimmed trailing insertions consistently under NUCLEO1", () => {
+    const rna = "GGCGUACU";
+    const dotA3m = `>q\n${rna}\n>h_dot\nGG.CG..UACU\n>h_ins\nAGaCGUACU\n`;
+    const bDirect = af3BatchFromA3m(rna, dotA3m, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["rna"], msaColumnKinds: Array(rna.length).fill("rna"),
+    }).batch;
+    const jobDot = mergeJobAlignments({ unpaired: [dotA3m], paired: [null] }, [rna], ["rna"]);
+    const bJob = af3BatchFromA3m(rna, jobDot.alignment, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["rna"], msaColumnKinds: jobDot.msaColumnKinds,
+    }).batch;
+    assert.equal(bDirect.sequences, 4);
+    assert.deepEqual(Array.from(bDirect.deletionMatrix), Array.from(bJob.deletionMatrix));
+    // Matches upstream Nucleo MSACore.sequences_to_array: row 2 (h_dot) has del [0,0,1,0,2,0,0,0]
+    assert.deepEqual(Array.from(bDirect.deletionMatrix.slice(2 * 8, 3 * 8)), [0, 0, 1, 0, 2, 0, 0, 0]);
+
+    // Trailing lowercase insertions on chain 1 must not bleed onto chain 2 col 0 via mergeRowAlignedChainA3ms.
+    const c1 = ">q\nGGCGACGA\n>h1\nUGCGACGAuuu\n";
+    const c2 = ">q\nCCAUGGCA\n>k1\nUCAUGGCA\n";
+    const merged = mergeRowAlignedChainA3ms([c1, c2], { anyLetter: true });
+    const bNoBleed = af3BatchFromA3m("GGCGACGA:CCAUGGCA", merged, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["rna", "rna"], msaColumnKinds: Array(16).fill("rna"),
+    }).batch;
+    for (let r = 0; r < bNoBleed.sequences; r += 1) {
+      assert.equal(bNoBleed.deletionMatrix[r * 16 + 8], 0, `row ${r} chain 2 col 0 must have 0 deletions`);
+    }
   });
 });
 
