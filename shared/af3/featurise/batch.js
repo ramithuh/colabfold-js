@@ -75,6 +75,15 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
         + "too: give every chain's pairedMsa the same rows, or none and let the search pair them)");
     }
   }
+  if (options.msaColumnKinds === undefined && alignment?.perChain !== undefined) {
+    const kinds = sequence.split(":").map((_, c) => options.chainKinds?.[c] ?? "protein");
+    const nonProteinHasAlignment = kinds.some((kind, c) => kind !== "protein"
+      && ((alignment.perChain.unpaired?.[c] ?? "").trim() !== ""
+          || (alignment.perChain.paired?.[c] ?? "").trim() !== ""));
+    if (nonProteinHasAlignment) {
+      throw new Error("MSA for a non-protein chain requires msaColumnKinds");
+    }
+  }
   const rows = alignment === null || alignment === undefined
     ? { msa: [], deletionMatrix: [], depth: 1, unpairedFrom: 0 }
     : af3MsaFromA3m(alignment, {
@@ -245,7 +254,8 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
     const sequences = sequence.split(":");
     const kinds = sequences.map((_, c) => options.chainKinds?.[c] ?? "protein");
     const texts = perChainTexts(alignment, sequences, kinds,
-      options.msaColumnKinds?.some((kind) => kind !== "protein") === true, options.protenixUnpairedMsa === true);
+      options.msaColumnKinds?.some((kind) => kind !== "protein") === true,
+      options.protenixUnpairedMsa === true, familyMsa === "nucleo");
     if (familyMsa === "rosettafold3") {
       applyRf3Msa(batch, sequences, kinds, texts.paired, texts.unpaired,
         rf3ModificationKeys(modifications, sequences.length));
