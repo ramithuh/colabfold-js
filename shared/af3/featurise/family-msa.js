@@ -535,15 +535,27 @@ function pxFeaturize(m, kind) {
   return { rows, cols, msa, del };
 }
 
-/** nucleo/data/msa/msa_featurizer.py paired_msa_misfit: true when a protein paired a3m fits `query`. */
-function pxPairedFits(query, a3m) {
+/** nucleo/data/msa/msa_featurizer.py paired_msa_misfit: true when a paired a3m fits `query`. */
+export function pxPairedFits(query, a3m, kind = "protein") {
   const { seqs } = pxParse(a3m);
   if (seqs.length === 0) return false;
   if (seqs[0].replace(/[a-z]/g, "") !== query) return false;
   for (const s of seqs) {
     let cols = 0;
-    for (const c of s) if (pxCode(c, "protein") >= 0) cols += 1;
+    for (const c of s) if (pxCode(c, kind) >= 0) cols += 1;
     if (cols !== query.length) return false;
+  }
+  return true;
+}
+
+/** True when `a3m` parses to at least one sequence and every row has `expectedLength` aligned columns. */
+export function pxAlignedWidthMatches(a3m, expectedLength) {
+  const { seqs } = pxParse(a3m);
+  if (seqs.length === 0) return false;
+  for (const s of seqs) {
+    let cols = 0;
+    for (const c of s) if (pxCode(c, "protein") >= 0) cols += 1;
+    if (cols !== expectedLength) return false;
   }
   return true;
 }

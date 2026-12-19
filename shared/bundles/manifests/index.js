@@ -321,6 +321,7 @@ export const MODEL_BUNDLES = {
   // (RnaTemplateEmbedder has empty_returns_zero=True -> exact no-op when unconditioned).
   nucleo1: {
     model: "nucleo1",
+    noTemplateEmbedder: true,
     directory: "./model-nucleo1-int5/",
     release: "nucleo1-int5",
     variable: "LOCALFOLD_INCLUDE_NUCLEO1_MODEL",

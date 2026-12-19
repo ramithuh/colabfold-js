@@ -614,6 +614,139 @@ describe("dialect-scoped Nucleo MSA handling (RNA-only + single-protein paired m
     assert.equal(bAnySpecies.pairedRows, 1, "species pairing with no shared species keeps only query row 0");
     assert.equal(bAnySpecies.sequences, 2, "1 paired query row + 1 unpaired homolog row");
   });
+
+  it("drops wrong-length misfit pairedMsa in af3BatchFromA3m for NUCLEO1 without mutating input or altering non-Nucleo models", () => {
+    const protA = "MKKVLLVAGSTGIGKAAAKL";
+    const protB = "ACDEFGHIKLMNPQRSTVWY";
+    const rna = "GGCGUACUGCCGUGGAAACACGGCAGUACGCC";
+    const unpA = `>q\n${protA}\n>u1\nMKKVLLVAGSTGIGKAAAKM\n`;
+    const unpRna = `>q\n${rna}\n>r1\nAGCGUACUGCCGUGGAAACACGGCAGUACGCU\n`;
+    const validPairB = `>q\n${protB}\n>p1\nACDEFGHIKLMNPQRSTVWF\n`;
+    const misfitShort = ">bad\nACDEF\n>h1\nACDEG\n";
+
+    // 1a) Single-protein, unpaired absent, wrong-length pairedMsa -> 2 query rows
+    const singleNoUnp = mergeJobAlignments({ unpaired: [null], paired: [misfitShort] }, [protA], ["protein"]);
+    const resSingleNoUnp = af3BatchFromA3m(protA, singleNoUnp.alignment, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["protein"], msaColumnKinds: singleNoUnp.msaColumnKinds,
+    });
+    assert.equal(resSingleNoUnp.batch.sequences, 2);
+    assert.equal(resSingleNoUnp.batch.pairedRows, 1);
+    assert.ok(resSingleNoUnp.rows && Array.isArray(resSingleNoUnp.rows.msa));
+    assert.equal(singleNoUnp.alignment.paired, misfitShort, "caller alignment.paired must not be mutated");
+    assert.equal(singleNoUnp.alignment.perChain.paired[0], misfitShort, "caller perChain.paired must not be mutated");
+
+    // 1b) Single-protein, with unpaired + wrong-length pairedMsa -> unpaired rows intact (3 rows, pairedRows=1)
+    const singleWithUnp = mergeJobAlignments({ unpaired: [unpA], paired: [misfitShort] }, [protA], ["protein"]);
+    const bSingleWithUnp = af3BatchFromA3m(protA, singleWithUnp.alignment, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["protein"], msaColumnKinds: singleWithUnp.msaColumnKinds,
+    }).batch;
+    assert.equal(bSingleWithUnp.sequences, 3);
+    assert.equal(bSingleWithUnp.pairedRows, 1);
+    assert.equal(bSingleWithUnp.msa[2 * protA.length + (protA.length - 1)], 12, "unpaired homolog M (12) stays intact");
+
+    // 2) Protein + RNA with wrong-length pairedMsa on protein -> succeeds cleanly, preserves both unpaired blocks
+    const protRna = mergeJobAlignments(
+      { unpaired: [unpA, unpRna], paired: [misfitShort, null] },
+      [protA, rna],
+      ["protein", "rna"],
+    );
+    const protRnaPairedBefore = protRna.alignment.paired;
+    const bProtRna = af3BatchFromA3m(`${protA}:${rna}`, protRna.alignment, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["protein", "rna"], msaColumnKinds: protRna.msaColumnKinds,
+    }).batch;
+    assert.equal(bProtRna.sequences, 3);
+    assert.equal(bProtRna.pairedRows, 1);
+    assert.equal(bProtRna.msa[2 * bProtRna.tokens + (protA.length - 1)], 12, "protein unpaired homolog M (12) kept");
+    assert.equal(bProtRna.msa[2 * bProtRna.tokens + protA.length], 22, "RNA unpaired homolog A (22) kept");
+    assert.equal(protRna.alignment.paired, protRnaPairedBefore, "protein+RNA alignment must not be mutated");
+
+    // 3a) Multi-protein heteromer, no unpaired, wrong-length pairedMsa -> 1 query row
+    const hetOnlyMisfit = mergeJobAlignments(
+      { unpaired: [null, null], paired: [misfitShort, null] },
+      [protA, protB],
+      ["protein", "protein"],
+    );
+    const bHetOnlyMisfit = af3BatchFromA3m(`${protA}:${protB}`, hetOnlyMisfit.alignment, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["protein", "protein"], msaColumnKinds: hetOnlyMisfit.msaColumnKinds,
+    }).batch;
+    assert.equal(bHetOnlyMisfit.sequences, 1);
+    assert.equal(bHetOnlyMisfit.pairedRows, 1);
+
+    // 3b) Multi-protein heteromer, 1 wrong-length misfit + 1 valid paired block -> valid paired block preserved
+    const hetMixed = mergeJobAlignments(
+      { unpaired: [unpA, null], paired: [misfitShort, validPairB] },
+      [protA, protB],
+      ["protein", "protein"],
+    );
+    const hetMixedPairedBefore = hetMixed.alignment.paired;
+    const bHetMixed = af3BatchFromA3m(`${protA}:${protB}`, hetMixed.alignment, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["protein", "protein"], msaColumnKinds: hetMixed.msaColumnKinds,
+    }).batch;
+    assert.equal(bHetMixed.pairedRows, 2, "valid chain B paired block must be preserved");
+    assert.equal(bHetMixed.msa[1 * bHetMixed.tokens + 0], 21, "misfit chain A paired row is GAP (21)");
+    assert.equal(bHetMixed.msa[1 * bHetMixed.tokens + 39], 13, "valid chain B paired row keeps F (13)");
+    assert.equal(hetMixed.alignment.paired, hetMixedPairedBefore, "mixed heteromer alignment must not be mutated");
+    assert.equal(hetMixed.alignment.perChain.paired[0], misfitShort, "mixed heteromer perChain.paired must not be mutated");
+
+    // 3c) Species-tagged mixed heteromer (1 wrong-length misfit + 1 valid UniProt paired) & RNA wrong-length misfit
+    const spPairB = `>q\n${protB}\n>sp|Q12345|B_HUMAN\nACDEFGHIKLMNPQRSTVWF\n`;
+    const hetSpMixed = mergeJobAlignments(
+      { unpaired: [unpA, null], paired: [misfitShort, spPairB] },
+      [protA, protB],
+      ["protein", "protein"],
+    );
+    const bHetSpMixed = af3BatchFromA3m(`${protA}:${protB}`, hetSpMixed.alignment, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["protein", "protein"], msaColumnKinds: hetSpMixed.msaColumnKinds,
+    }).batch;
+    assert.equal(bHetSpMixed.pairedRows, 1, "single species-tagged chain with misfit partner keeps only query row 0");
+    assert.equal(bHetSpMixed.sequences, 2, "1 paired query row + 1 chain A unpaired homolog row");
+
+    const rnaMisfit = mergeJobAlignments(
+      { unpaired: [unpA, unpRna], paired: [null, ">bad_rna\nGGCC\n"] },
+      [protA, rna],
+      ["protein", "rna"],
+    );
+    const bRnaMisfit = af3BatchFromA3m(`${protA}:${rna}`, rnaMisfit.alignment, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["protein", "rna"], msaColumnKinds: rnaMisfit.msaColumnKinds,
+    }).batch;
+    assert.equal(bRnaMisfit.sequences, 3);
+    assert.equal(bRnaMisfit.pairedRows, 1);
+
+    // 4) Standalone merged alignment.paired wrong-length block (no perChain) -> dropped cleanly without mutating input
+    const standaloneSingle = { unpaired: unpA, paired: misfitShort };
+    const bStandaloneSingle = af3BatchFromA3m(protA, standaloneSingle, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["protein"],
+    }).batch;
+    assert.equal(bStandaloneSingle.sequences, 3);
+    assert.equal(bStandaloneSingle.pairedRows, 1);
+    assert.equal(standaloneSingle.paired, misfitShort, "standalone single alignment must not be mutated");
+
+    const standaloneHet = { unpaired: null, paired: misfitShort };
+    const bStandaloneHet = af3BatchFromA3m(`${protA}:${protB}`, standaloneHet, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["protein", "protein"],
+    }).batch;
+    assert.equal(bStandaloneHet.sequences, 1);
+    assert.equal(bStandaloneHet.pairedRows, 1);
+    assert.equal(standaloneHet.paired, misfitShort, "standalone heteromer alignment must not be mutated");
+
+    // 5) Non-Nucleo models (ALPHAFOLD3, PROTENIX2, BOLTZ2) still throw on wrong-length pairedMsa
+    for (const [name, dialect] of [["ALPHAFOLD3", ALPHAFOLD3], ["PROTENIX2", PROTENIX2], ["BOLTZ2", DIALECTS.boltz2]]) {
+      assert.throws(
+        () => af3BatchFromA3m(protA, singleWithUnp.alignment, {
+          ...featuriserDialect(dialect), chainKinds: ["protein"], msaColumnKinds: singleWithUnp.msaColumnKinds,
+        }),
+        /columns|wrong aligned length/,
+        `${name} must still throw on wrong-length perChain pairedMsa`,
+      );
+      assert.throws(
+        () => af3BatchFromA3m(protA, standaloneSingle, {
+          ...featuriserDialect(dialect), chainKinds: ["protein"],
+        }),
+        /columns|wrong aligned length/,
+        `${name} must still throw on wrong-length standalone pairedMsa`,
+      );
+    }
+  });
 });
 
 describe("US-align RNA d0 and ptm_rna (parity with Nucleo tests/test_ptm_rna.py)", () => {
