@@ -222,6 +222,8 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
     }),
     // ...and OpenDDE's and protenix's MSA on a ligand and on a nucleic chain's all-gap rows; see featurise.js
     ...(options.nativeNonproteinMsa === true ? { nativeNonproteinMsa: true } : {}),
+    // ...and Nucleo's C1' representative atom for unknown RNA N / DNA DN; see dialect.js and featurise.js
+    ...(options.nucleicUnknownRepC1 === undefined ? {} : { nucleicUnknownRepC1: options.nucleicUnknownRepC1 }),
     // ...and the featuriser told its columns cover every polymer residue, not the protein ones alone
     ...(options.msaColumnKinds?.some((kind) => kind !== "protein") ? { msaCoversNucleic: true } : {}),
     msa: rows.msa,
