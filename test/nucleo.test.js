@@ -395,6 +395,225 @@ describe("dialect-scoped Nucleo MSA handling (RNA-only + single-protein paired m
       assert.equal(bNoBleed.deletionMatrix[r * 16 + 8], 0, `row ${r} chain 2 col 0 must have 0 deletions`);
     }
   });
+
+  it("builds 2 identical query rows on single-seq / query-only / homomer / protein+RNA+ligand inputs, 1 row on protein heteromers, and leaves non-Nucleo untouched", () => {
+    const rna = "GGCGUACUGCCGUGGAAACACGGCAGUACGCC";
+    const dna = "ACGTTGCANACGTTGC";
+    const protA = "MKKVLLVAGSTGIGKAAAKL";
+    const protB = "ACDEFGHIKLMNPQRSTVWY";
+    const assertOneHotZeroDel = (b) => {
+      const T = b.tokens;
+      const RESTYPES = b.profile.length / T;
+      assert.equal(b.deletionMatrix.every((v) => v === 0), true, "deletionMatrix must be all zeros");
+      assert.equal(b.deletionMean.every((v) => v === 0), true, "deletionMean must be all zeros");
+      assert.equal(b.msaMask.every((v) => v === 1), true, "msaMask must be all ones");
+      for (let t = 0; t < T; t += 1) {
+        const q = b.msa[t];
+        for (let k = 0; k < RESTYPES; k += 1) {
+          assert.equal(b.profile[t * RESTYPES + k], k === q ? 1 : 0, `profile[${t}, ${k}] must be 1-hot(${q})`);
+        }
+      }
+    };
+
+    // 1) Single RNA no-MSA via af3BatchFromA3m (null & empty) AND direct featuriseProtein + applyNucleoMsa
+    const rnaNoMsa = af3BatchFromA3m(rna, null, { ...featuriserDialect(NUCLEO1), chainKinds: ["rna"] }).batch;
+    const rnaEmpty = af3BatchFromA3m(rna, "", { ...featuriserDialect(NUCLEO1), chainKinds: ["rna"], msaColumnKinds: Array(rna.length).fill("rna") }).batch;
+    const rnaDirect = featuriseProtein(rna, { ...featuriserDialect(NUCLEO1), chainKinds: ["rna"] });
+    assert.equal(applyNucleoMsa(rnaDirect, [{ sequence: rna, kind: "rna", paired: "", unpaired: "" }]), true);
+    for (const b of [rnaNoMsa, rnaEmpty, rnaDirect]) {
+      assert.equal(b.sequences, 2);
+      assert.equal(b.pairedRows, 1);
+      assert.deepEqual(Array.from(b.msa.subarray(0, b.tokens)), Array.from(b.msa.subarray(b.tokens, 2 * b.tokens)));
+      assertOneHotZeroDel(b);
+    }
+
+    // 2) Single DNA no-MSA -> 2 identical query rows
+    const dnaNoMsa = af3BatchFromA3m(dna, null, { ...featuriserDialect(NUCLEO1), chainKinds: ["dna"] }).batch;
+    assert.equal(dnaNoMsa.sequences, 2);
+    assert.deepEqual(Array.from(dnaNoMsa.msa.subarray(0, dnaNoMsa.tokens)), Array.from(dnaNoMsa.msa.subarray(dnaNoMsa.tokens, 2 * dnaNoMsa.tokens)));
+    assertOneHotZeroDel(dnaNoMsa);
+
+    // 3) Single RNA query-only .a3m + ligands (9M6C style) via af3BatchFromA3m AND direct applyNucleoMsa
+    const rnaQueryOnly = `>query\n${rna}\n`;
+    const b9m6c = af3BatchFromA3m(rna, rnaQueryOnly, {
+      ...featuriserDialect(NUCLEO1),
+      chainKinds: ["rna"],
+      msaColumnKinds: Array(rna.length).fill("rna"),
+      ligands: [SMALL_LIGAND, MG_ION],
+    }).batch;
+    const b9m6cDirect = featuriseProtein(rna, {
+      ...featuriserDialect(NUCLEO1),
+      chainKinds: ["rna"],
+      ligands: [SMALL_LIGAND, MG_ION],
+    });
+    assert.equal(applyNucleoMsa(b9m6cDirect, [{ sequence: rna, kind: "rna", paired: "", unpaired: rnaQueryOnly }]), true);
+    for (const b of [b9m6c, b9m6cDirect]) {
+      assert.equal(b.sequences, 2);
+      assert.equal(b.tokens, rna.length + 4);
+      assert.deepEqual(Array.from(b.msa.subarray(0, b.tokens)), Array.from(b.msa.subarray(b.tokens, 2 * b.tokens)));
+      // Ligand columns (last 4 tokens) must be UNK (20) on BOTH row 0 and row 1
+      for (let t = rna.length; t < b.tokens; t += 1) {
+        assert.equal(b.msa[t], 20, `row 0 ligand token ${t} must be UNK (20)`);
+        assert.equal(b.msa[b.tokens + t], 20, `row 1 ligand token ${t} must be UNK (20)`);
+      }
+      assertOneHotZeroDel(b);
+    }
+
+    // 3b) Query-only 1-seq .a3m with lowercase insertions preserves pxFeaturize deletions on row 1 and deletionMean
+    const rnaIns = `>query\nggg${rna.slice(0, 3)}aa${rna.slice(3)}\n`;
+    const bIns = af3BatchFromA3m(rna, rnaIns, {
+      ...featuriserDialect(NUCLEO1),
+      chainKinds: ["rna"],
+      msaColumnKinds: Array(rna.length).fill("rna"),
+    }).batch;
+    assert.equal(bIns.sequences, 2);
+    assert.equal(bIns.deletionMatrix[0], 0);
+    assert.equal(bIns.deletionMatrix[bIns.tokens + 0], 3);
+    assert.equal(bIns.deletionMatrix[bIns.tokens + 3], 2);
+    assert.equal(bIns.deletionMean[0], 3);
+    assert.equal(bIns.deletionMean[3], 2);
+
+    // 4) Protein + RNA + ligand no-MSA (9RVP / 9OBM style) via af3BatchFromA3m AND direct applyNucleoMsa
+    const bProtRnaLig = af3BatchFromA3m(`${protA}:${rna}`, null, {
+      ...featuriserDialect(NUCLEO1),
+      chainKinds: ["protein", "rna"],
+      ligands: [SMALL_LIGAND, MG_ION],
+    }).batch;
+    const bProtRnaLigDirect = featuriseProtein(`${protA}:${rna}`, {
+      ...featuriserDialect(NUCLEO1),
+      chainKinds: ["protein", "rna"],
+      ligands: [SMALL_LIGAND, MG_ION],
+    });
+    assert.equal(applyNucleoMsa(bProtRnaLigDirect, [
+      { sequence: protA, kind: "protein", paired: "", unpaired: "" },
+      { sequence: rna, kind: "rna", paired: "", unpaired: "" },
+    ]), true);
+    for (const b of [bProtRnaLig, bProtRnaLigDirect]) {
+      assert.equal(b.sequences, 2);
+      assert.deepEqual(Array.from(b.msa.subarray(0, b.tokens)), Array.from(b.msa.subarray(b.tokens, 2 * b.tokens)));
+      for (let t = protA.length + rna.length; t < b.tokens; t += 1) {
+        assert.equal(b.msa[t], 20);
+        assert.equal(b.msa[b.tokens + t], 20);
+      }
+      assertOneHotZeroDel(b);
+    }
+
+    // 5) Homomers (2 identical proteins, 2 identical RNAs), no MSA -> sequences === 2
+    const bProtHomo = af3BatchFromA3m(`${protA}:${protA}`, null, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["protein", "protein"],
+    }).batch;
+    const bRnaHomo = af3BatchFromA3m(`${rna}:${rna}`, null, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["rna", "rna"],
+    }).batch;
+    for (const b of [bProtHomo, bRnaHomo]) {
+      assert.equal(b.sequences, 2);
+      assert.deepEqual(Array.from(b.msa.subarray(0, b.tokens)), Array.from(b.msa.subarray(b.tokens, 2 * b.tokens)));
+      assertOneHotZeroDel(b);
+    }
+
+    // 6) 2 distinct protein chains heteromer no-MSA (and + RNA) -> sequences === 1 (needPairing === true)
+    const bHetNoMsa = af3BatchFromA3m(`${protA}:${protB}`, null, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["protein", "protein"],
+    }).batch;
+    const bHetRnaNoMsa = af3BatchFromA3m(`${protA}:${protB}:${rna}`, null, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["protein", "protein", "rna"],
+    }).batch;
+    const bHetDirect = featuriseProtein(`${protA}:${protB}`, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["protein", "protein"],
+    });
+    assert.equal(applyNucleoMsa(bHetDirect, [
+      { sequence: protA, kind: "protein", paired: "", unpaired: "" },
+      { sequence: protB, kind: "protein", paired: "", unpaired: "" },
+    ]), true);
+    for (const b of [bHetNoMsa, bHetRnaNoMsa, bHetDirect]) {
+      assert.equal(b.sequences, 1, "protein heteromer without MSA must have 1 row (cleanup_unpaired_features)");
+      assert.equal(b.pairedRows, 1);
+      assertOneHotZeroDel(b);
+    }
+
+    // 7) Mixed chain: Chain A protein real MSA (3 rows) + Chain B RNA no-MSA -> 4 rows, RNA backfilled to query
+    const protA3m = `>q\n${protA}\n>u1\nAKKVLLVAGSTGIGKAAAKL\n>u2\nWKKVLLVAGSTGIGKAAAKL\n`;
+    const jobMixedA = mergeJobAlignments({ unpaired: [protA3m, null], paired: [null, null] }, [protA, rna], ["protein", "rna"]);
+    const bMixedA = af3BatchFromA3m(`${protA}:${rna}`, jobMixedA.alignment, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["protein", "rna"], msaColumnKinds: jobMixedA.msaColumnKinds,
+    }).batch;
+    assert.equal(bMixedA.sequences, 4);
+    assert.equal(bMixedA.msa[2 * bMixedA.tokens + 0], 0);  // u1: A=0
+    assert.equal(bMixedA.msa[3 * bMixedA.tokens + 0], 17); // u2: W=17
+    const rnaQueryRow = Array.from(bMixedA.msa.subarray(protA.length, bMixedA.tokens));
+    for (let r = 0; r < 4; r += 1) {
+      assert.deepEqual(
+        Array.from(bMixedA.msa.subarray(r * bMixedA.tokens + protA.length, (r + 1) * bMixedA.tokens)),
+        rnaQueryRow,
+        `row ${r} RNA columns must be backfilled with query`,
+      );
+    }
+
+    // 7b) Mixed chain: Chain A RNA real MSA (3 rows) + Chain B protein no-MSA -> 4 rows, protein padded with GAP (21)
+    const rnaA3m = `>q\n${rna}\n>r1\nAGCGUACUGCCGUGGAAACACGGCAGUACGCC\n>r2\nUGCGUACUGCCGUGGAAACACGGCAGUACGCC\n`;
+    const jobMixedB = mergeJobAlignments({ unpaired: [rnaA3m, null], paired: [null, null] }, [rna, protA], ["rna", "protein"]);
+    const bMixedB = af3BatchFromA3m(`${rna}:${protA}`, jobMixedB.alignment, {
+      ...featuriserDialect(NUCLEO1), chainKinds: ["rna", "protein"], msaColumnKinds: jobMixedB.msaColumnKinds,
+    }).batch;
+    assert.equal(bMixedB.sequences, 4);
+    assert.deepEqual(Array.from(bMixedB.msa.subarray(0, bMixedB.tokens)), Array.from(bMixedB.msa.subarray(bMixedB.tokens, 2 * bMixedB.tokens)));
+    for (let r = 2; r < 4; r += 1) {
+      for (let t = rna.length; t < bMixedB.tokens; t += 1) {
+        assert.equal(bMixedB.msa[r * bMixedB.tokens + t], 21, `row ${r} protein token ${t} must be GAP (21)`);
+      }
+    }
+
+    // 8) Ligand-only (C === 0) is a safe no-op without crash
+    const bLigOnly = af3BatchFromA3m("", null, { ...featuriserDialect(NUCLEO1), ligands: [SMALL_LIGAND] }).batch;
+    assert.equal(bLigOnly.sequences, 1);
+    assert.deepEqual(Array.from(bLigOnly.msa), [20, 20, 20]);
+    assert.equal(applyNucleoMsa(bLigOnly, []), false);
+
+    // 9) Non-Nucleo dialects stay completely unchanged (PROTENIX2 -> 1 row; ALPHAFOLD3 -> 2 rows on no-MSA / 2 on query-only)
+    const pxNoMsa = af3BatchFromA3m(rna, null, { ...featuriserDialect(PROTENIX2), chainKinds: ["rna"] }).batch;
+    const pxQueryOnly = af3BatchFromA3m(rna, rnaQueryOnly, {
+      ...featuriserDialect(PROTENIX2), chainKinds: ["rna"], msaColumnKinds: Array(rna.length).fill("rna"),
+    }).batch;
+    const af3NoMsa = af3BatchFromA3m(rna, null, { ...featuriserDialect(ALPHAFOLD3), chainKinds: ["rna"] }).batch;
+    const boltzNoMsa = af3BatchFromA3m(rna, null, { ...featuriserDialect(DIALECTS.boltz2), chainKinds: ["rna"] }).batch;
+    assert.equal(pxNoMsa.sequences, 1, "PROTENIX2 single-seq no-MSA must stay 1 row");
+    assert.equal(pxQueryOnly.sequences, 1, "PROTENIX2 query-only must stay 1 row");
+    assert.equal(boltzNoMsa.sequences, 1, "BOLTZ2 single-seq no-MSA must stay 1 row");
+    assert.equal(af3NoMsa.sequences, 2, "ALPHAFOLD3 single-seq no-MSA preserves its native 2-row behavior");
+  });
+
+  it("aligns heteromer misfit paired MSA clearing and any-chain species-pairing detection with colabfold-cpp", () => {
+    const protA = "MKKVLLVAGSTGIGKAAAKL";
+    const protB = "ACDEFGHIKLMNPQRSTVWY";
+    const unpA = `>q\n${protA}\n>u1\nAKKVLLVAGSTGIGKAAAKL\n`;
+    const unpB = `>q\n${protB}\n>b1\nACDEFGHIKLMNPQRSTVWA\n`;
+
+    // 1) Misfit paired block on a heteromer chain is cleared cleanly (no row-depth throw, no bogus species pairing)
+    const misfitPairA = `>wrong\nAAAAAAAAAAAAAAAAAAAA\n>sp|P12345|A_HUMAN\nAKKVLLVAGSTGIGKAAAKL\n>sp|P12346|A_MOUSE\nWKKVLLVAGSTGIGKAAAKL\n`;
+    const validPairB = `>q\n${protB}\n>p1\nACDEFGHIKLMNPQRSTVWF\n`;
+    const bMisfitHet = featuriseProtein(`${protA}:${protB}`, featuriserDialect(NUCLEO1));
+    assert.equal(applyNucleoMsa(bMisfitHet, [
+      { sequence: protA, kind: "protein", paired: misfitPairA, unpaired: unpA },
+      { sequence: protB, kind: "protein", paired: validPairB, unpaired: unpB },
+    ]), true);
+    // Chain A's misfit paired block was dropped, so chain B's 2-row paired block gives pairedRows=2 and chain A is GAP on row 1.
+    assert.equal(bMisfitHet.pairedRows, 2);
+    assert.equal(bMisfitHet.msa[1 * bMisfitHet.tokens + 0], 21, "misfit chain A paired row must be GAP (21)");
+    assert.equal(bMisfitHet.msa[1 * bMisfitHet.tokens + 39], 13, "valid chain B paired row keeps F (13)");
+
+    // 2) Any-chain species-pairing trigger: Chain A has UniProt headers (2 rows), Chain B has generic headers (3 rows).
+    // Matching C++ protenix_pool.h (any) & genuine Nucleo pair_chains_by_species, this enters species pairing and keeps
+    // only query row 0 (no shared species) instead of throwing a row-aligned depth error.
+    const spPairA = `>q\n${protA}\n>sp|P12345|A_HUMAN\nAKKVLLVAGSTGIGKAAAKL\n`;
+    const genericPairB = `>q\n${protB}\n>gen1\nACDEFGHIKLMNPQRSTVWF\n>gen2\nACDEFGHIKLMNPQRSTVWG\n`;
+    const bAnySpecies = featuriseProtein(`${protA}:${protB}`, featuriserDialect(NUCLEO1));
+    assert.equal(applyNucleoMsa(bAnySpecies, [
+      { sequence: protA, kind: "protein", paired: spPairA, unpaired: unpA },
+      { sequence: protB, kind: "protein", paired: genericPairB, unpaired: unpB },
+    ]), true);
+    assert.equal(bAnySpecies.pairedRows, 1, "species pairing with no shared species keeps only query row 0");
+    assert.equal(bAnySpecies.sequences, 2, "1 paired query row + 1 unpaired homolog row");
+  });
 });
 
 describe("US-align RNA d0 and ptm_rna (parity with Nucleo tests/test_ptm_rna.py)", () => {
