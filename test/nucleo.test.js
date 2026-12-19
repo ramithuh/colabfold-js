@@ -151,6 +151,52 @@ describe("nucleo1 featurisation (entityKey, unknown N/DN, DNA, ligands, modified
     assert.equal(slotOf(af3Dna, 1), 1, "AF3 DNA N rep atom stays P (slot 1)");
   });
 
+  it("forwards nucleicUnknownRepC1 through af3BatchFromA3m for 5', internal, and 3' N/DN tokens", () => {
+    const dna = "NACGNTACGTN";
+    const rna = "NACGNUACGUN";
+    const both = `${dna}:${rna}`;
+    const slotOf = (b, tok) => Number(b.tokenAtomsToPseudoBeta.indices[tok]) - tok * b.dense;
+
+    // Single DNA chain, single RNA chain, and combined DNA:RNA via af3BatchFromA3m (no A3M)
+    for (const [name, dialect, dnaSlots, rnaSlots] of [
+      ["NUCLEO1", NUCLEO1, [11, 11, 11], [12, 12, 12]],
+      ["PROTENIX2", PROTENIX2, [0, 1, 1], [0, 1, 1]],
+      ["ALPHAFOLD3", ALPHAFOLD3, [0, 1, 1], [0, 1, 1]],
+    ]) {
+      const bDna = af3BatchFromA3m(dna, null, { ...featuriserDialect(dialect), chainKinds: ["dna"] }).batch;
+      const bRna = af3BatchFromA3m(rna, null, { ...featuriserDialect(dialect), chainKinds: ["rna"] }).batch;
+      const bBoth = af3BatchFromA3m(both, null, { ...featuriserDialect(dialect), chainKinds: ["dna", "rna"] }).batch;
+
+      assert.deepEqual([0, 4, 10].map((t) => slotOf(bDna, t)), dnaSlots, `${name} DNA N slots via af3BatchFromA3m`);
+      assert.deepEqual([0, 4, 10].map((t) => slotOf(bRna, t)), rnaSlots, `${name} RNA N slots via af3BatchFromA3m`);
+      assert.deepEqual(
+        [0, 4, 10, 11, 15, 21].map((t) => slotOf(bBoth, t)),
+        [...dnaSlots, ...rnaSlots],
+        `${name} combined DNA:RNA N slots via af3BatchFromA3m`,
+      );
+    }
+
+    // A3M-backed af3BatchFromA3m with msaColumnKinds preserves the exact same rep-atom selection
+    const rnaA3m = `>query\n${rna}\n>hom1\nNACGAUACGUN\n`;
+    const job = mergeJobAlignments({ unpaired: [null, rnaA3m], paired: [null, null] }, [dna, rna], ["dna", "rna"]);
+    for (const [name, dialect, expected] of [
+      ["NUCLEO1", NUCLEO1, [11, 11, 11, 12, 12, 12]],
+      ["PROTENIX2", PROTENIX2, [0, 1, 1, 0, 1, 1]],
+      ["ALPHAFOLD3", ALPHAFOLD3, [0, 1, 1, 0, 1, 1]],
+    ]) {
+      const bA3m = af3BatchFromA3m(both, job.alignment, {
+        ...featuriserDialect(dialect),
+        chainKinds: ["dna", "rna"],
+        msaColumnKinds: job.msaColumnKinds,
+      }).batch;
+      assert.deepEqual(
+        [0, 4, 10, 11, 15, 21].map((t) => slotOf(bA3m, t)),
+        expected,
+        `${name} A3M-backed DNA:RNA N slots via af3BatchFromA3m`,
+      );
+    }
+  });
+
   it("featurises DNA and modified nucleotides cleanly under NUCLEO1", () => {
     const psu = {
       code: "PSU",
@@ -338,9 +384,9 @@ describe("dialect-scoped Nucleo MSA handling (RNA-only + single-protein paired m
     // Matches upstream Nucleo MSACore.sequences_to_array: row 2 (h_dot) has del [0,0,1,0,2,0,0,0]
     assert.deepEqual(Array.from(bDirect.deletionMatrix.slice(2 * 8, 3 * 8)), [0, 0, 1, 0, 2, 0, 0, 0]);
 
-    // Trailing lowercase insertions on chain 1 must not bleed onto chain 2 col 0 via mergeRowAlignedChainA3ms.
-    const c1 = ">q\nGGCGACGA\n>h1\nUGCGACGAuuu\n";
-    const c2 = ">q\nCCAUGGCA\n>k1\nUCAUGGCA\n";
+    // Trailing lowercase insertions and '.' pads on chain 1 must not bleed onto chain 2 col 0 via mergeRowAlignedChainA3ms.
+    const c1 = ">q\nGGCGACGA\n>h1\nUGCGACGAuuu\n>h2\nCGCGACGA..\n";
+    const c2 = ">q\nCCAUGGCA\n>k1\nUCAUGGCA\n>k2\nGCAUGGCA\n";
     const merged = mergeRowAlignedChainA3ms([c1, c2], { anyLetter: true });
     const bNoBleed = af3BatchFromA3m("GGCGACGA:CCAUGGCA", merged, {
       ...featuriserDialect(NUCLEO1), chainKinds: ["rna", "rna"], msaColumnKinds: Array(16).fill("rna"),
