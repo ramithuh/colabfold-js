@@ -252,31 +252,37 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
   // flag a CELL (batch.msaPaired) - family-msa.js, colabfold-cuda's boltz_pool.h and rf3_pool.h twin for twin. On
   // AlphaFold 3's pool with the flag on the query row alone, every paired row of a complex read "unpaired".
   const familyMsa = options.familyMsa ?? null;
-  if (familyMsa !== null && alignment !== null && alignment !== undefined) {
-    const sequences = sequence.split(":");
-    const kinds = sequences.map((_, c) => options.chainKinds?.[c] ?? "protein");
-    const texts = perChainTexts(alignment, sequences, kinds,
-      options.msaColumnKinds?.some((kind) => kind !== "protein") === true,
-      options.protenixUnpairedMsa === true, familyMsa === "nucleo");
-    if (familyMsa === "rosettafold3") {
-      applyRf3Msa(batch, sequences, kinds, texts.paired, texts.unpaired,
-        rf3ModificationKeys(modifications, sequences.length));
-    }
-    // (Protenix-2, Mol-1 and OpenDDE: genuine Protenix's - msa_pair_as_unpair - over ColabFold's paired rows as given)
-    else if (familyMsa === "protenix") {
-      applyProtenixMsa(batch, sequences.map((one, c) => ({ sequence: one, kind: kinds[c], paired: texts.paired[c],
+  const hasAlignment = alignment !== null && alignment !== undefined;
+  if (familyMsa !== null && (hasAlignment || familyMsa === "nucleo")) {
+    const sequences = sequence.split(":").filter((chain) => chain.length > 0);
+    if (sequences.length > 0) {
+      const kinds = sequences.map((_, c) => options.chainKinds?.[c] ?? "protein");
+      const texts = hasAlignment
+        ? perChainTexts(alignment, sequences, kinds,
+          options.msaColumnKinds?.some((kind) => kind !== "protein") === true,
+          options.protenixUnpairedMsa === true, familyMsa === "nucleo")
+        : { paired: sequences.map(() => ""), unpaired: sequences.map(() => "") };
+      if (familyMsa === "rosettafold3") {
+        applyRf3Msa(batch, sequences, kinds, texts.paired, texts.unpaired,
+          rf3ModificationKeys(modifications, sequences.length));
+      }
+      // (Protenix-2, Mol-1 and OpenDDE: genuine Protenix's - msa_pair_as_unpair - over ColabFold's paired rows as given)
+      else if (familyMsa === "protenix") {
+        applyProtenixMsa(batch, sequences.map((one, c) => ({ sequence: one, kind: kinds[c], paired: texts.paired[c],
+                                                              unpaired: texts.unpaired[c] })));
+      }
+      // (Nucleo: runs FeatureAssemblyLine's paired+unpaired stack even when alignment is absent or query-only, giving
+      // 2 query rows when <=1 unique protein and 1 row on protein heteromers; leaves Protenix-2/Mol-1 untouched)
+      else if (familyMsa === "nucleo") {
+        applyNucleoMsa(batch, sequences.map((one, c) => ({ sequence: one, kind: kinds[c], paired: texts.paired[c],
                                                             unpaired: texts.unpaired[c] })));
-    }
-    // (Nucleo: RNA-only trigger + unpaired-first single-protein paired merge; leaves Protenix-2/Mol-1 untouched)
-    else if (familyMsa === "nucleo") {
-      applyNucleoMsa(batch, sequences.map((one, c) => ({ sequence: one, kind: kinds[c], paired: texts.paired[c],
-                                                          unpaired: texts.unpaired[c] })));
-    }
-    else {
-      const if2 = familyMsa === "intellifold2";
-      const msas = sequences.map((_, c) => (kinds[c] === "protein" && (texts.unpaired[c] || texts.paired[c])
-        ? boltzChainMsa(texts.paired[c], texts.unpaired[c], if2 ? 16384 : 8192) : []));
-      applyBoltzMsa(batch, msas, if2);
+      }
+      else {
+        const if2 = familyMsa === "intellifold2";
+        const msas = sequences.map((_, c) => (kinds[c] === "protein" && (texts.unpaired[c] || texts.paired[c])
+          ? boltzChainMsa(texts.paired[c], texts.unpaired[c], if2 ? 16384 : 8192) : []));
+        applyBoltzMsa(batch, msas, if2);
+      }
     }
   }
   // 🔴 THE JOB'S POCKET AND CONTACT CONSTRAINTS, built on the finished batch as the family's own featuriser builds them,
