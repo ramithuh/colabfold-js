@@ -1515,4 +1515,68 @@ describe("RnaTemplateEmbedder C1' featurisation and strict binning (nucleo1)", (
     assert.deepEqual(Array.from(slotFallback.mask.subarray(0, 5)), [1, 1, 1, 1, 1]);
     assert.deepEqual(Array.from(slotFallback.mask.subarray(5, 15)), Array(10).fill(0));
   });
+
+  it("preserves unquoted C1' in mmCIF and resolves permuted job chainIds identically to colabfold-cpp", () => {
+    const unquotedNmrCif = [
+      "data_unquoted_nmr",
+      "loop_",
+      "_atom_site.group_PDB",
+      "_atom_site.auth_atom_id",
+      "_atom_site.auth_comp_id",
+      "_atom_site.auth_asym_id",
+      "_atom_site.auth_seq_id",
+      "_atom_site.Cartn_x",
+      "_atom_site.Cartn_y",
+      "_atom_site.Cartn_z",
+      "_atom_site.occupancy",
+      "_atom_site.pdbx_PDB_model_num",
+      "ATOM C1' G A 1 1.0 2.0 3.0 1.0 1",
+      "ATOM C1' C A 2 6.0 2.0 3.0 1.0 1",
+      "ATOM C1' A A 3 11.0 2.0 3.0 1.0 1",
+      "ATOM C1' G A 1 91.0 92.0 93.0 1.0 2",
+      "ATOM C1' U A 4 88.0 88.0 88.0 1.0 2",
+    ].join("\n");
+    const { batch: bUnq } = af3BatchFromA3m("GCAU", null, {
+      ...featuriserDialect(NUCLEO1),
+      chainKinds: ["rna"],
+    });
+    const slotUnq = rnaTemplateSlotFromStructure(unquotedNmrCif, bUnq);
+    assert.equal(slotUnq.covered, 3);
+    assert.deepEqual(Array.from(slotUnq.mask), [1, 1, 1, 0]);
+    assert.deepEqual(Array.from(slotUnq.coords.subarray(0, 9)), [1, 2, 3, 6, 2, 3, 11, 2, 3]);
+
+    // Permuted job chainIds ["B", "A"] (chain 0 is "B", chain 1 is "A"):
+    const { batch: bPerm } = af3BatchFromA3m("GCAUG:GCAUG", null, {
+      ...featuriserDialect(NUCLEO1),
+      chainKinds: ["rna", "rna"],
+      chainIds: ["B", "A"],
+      secondaryStructure: { A: "(...)", B: "....." },
+    });
+    // Chain "A" is asym 1 (tokens 5..9), so pair (5, 9) must be set and chain "B" (0..4) untouched
+    assert.equal(bPerm.contactMap[5 * 10 + 9], 1.0);
+    assert.equal(bPerm.contactMapMask[5 * 10 + 9], 1);
+    assert.equal(bPerm.contactMapMask[0 * 10 + 4], 0);
+
+    // chainMap { A: "A" } must resolve "A" to asym 1 (tokens 5..9), NOT positional asym 0
+    const slotMapA = rnaTemplateSlotFromStructure(MINI_PDB, bPerm, {
+      chainIds: ["B", "A"],
+      chainMap: { A: "A" },
+    });
+    assert.deepEqual(Array.from(slotMapA.mask), [0, 0, 0, 0, 0, 1, 1, 1, 1, 1]);
+
+    // ranges { A: [[1, 2]] } with chainIds ["B", "A"] must constrain ONLY asym 1 ("A") and NOT leak onto asym 0 ("B")
+    const twoChainPdb = `${MINI_PDB}\n${MINI_PDB.replaceAll(" A   ", " B   ")}`;
+    const slotRanges = rnaTemplateSlotFromStructure(twoChainPdb, bPerm, {
+      chainIds: ["B", "A"],
+      ranges: { A: [[1, 2]] },
+    });
+    assert.deepEqual(Array.from(slotRanges.mask), [1, 1, 1, 1, 1, 1, 1, 0, 0, 0]);
+
+    // residueOffset { A: 1 } with chainIds ["B", "A"] must offset ONLY asym 1 ("A")
+    const slotOff = rnaTemplateSlotFromStructure(twoChainPdb, bPerm, {
+      chainIds: ["B", "A"],
+      residueOffset: { A: 1 },
+    });
+    assert.deepEqual(Array.from(slotOff.mask), [1, 1, 1, 1, 1, 0, 1, 1, 1, 1]);
+  });
 });

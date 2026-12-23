@@ -367,7 +367,7 @@ export function af3BatchFromA3m(sequence, alignment, options = {}) {
   const constraints = ss !== undefined
     ? [...(options.constraints ?? []), { kind: "secondaryStructure", dotBracket: ss }]
     : options.constraints;
-  applyConstraints(batch, constraints, options.constraintFamily ?? null, options.modelName);
+  applyConstraints(batch, constraints, options.constraintFamily ?? null, options.modelName, options.chainIds);
   // 🔴 OpenDDE WITH NO ALIGNMENT (make_dummy_feature, both releases): the query row is argmax(restype) and the profile
   // the restype one-hot - a CCD-typed ligand's class included (A3P's atoms read RNA A, 22), where the featuriser's
   // query row keeps the chain's letter and a ligand UNK. Measured against OpenDDE 1.1.0 and 2.0.0 (colabfold-cpp #52,

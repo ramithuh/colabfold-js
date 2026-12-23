@@ -58,10 +58,13 @@ export function parseCIFAtoms(text) {
     for (; j < lines.length; j++) {
       const line = lines[j].trim();
       if (line === "" || line.startsWith("#") || line.startsWith("_") || line.startsWith("loop_")) break;
-      const row = line.match(/'[^']*'|"[^"]*"|\S+/g)?.map((s) => s.replace(/^['"]|['"]$/g, ""));
+      const row = line.match(/'[^']*'|"[^"]*"|\S+/g)?.map(
+        (s) => (s.length >= 2 && (s[0] === "'" || s[0] === '"') && s[s.length - 1] === s[0] ? s.slice(1, -1) : s),
+      );
       if (!row || row.length < columns.length) continue;
 
-      const model = pick(row, "pdbx_PDB_model_num", "1");
+      const rawModel = pick(row, "pdbx_PDB_model_num", "1");
+      const model = rawModel === "." || rawModel === "?" ? "1" : rawModel;
       if (firstModel === null) firstModel = model;
       if (model !== firstModel) continue;
 

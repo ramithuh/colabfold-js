@@ -77,7 +77,7 @@ export function normalizeSecondaryStructure(value) {
  * @param {number[]} [expectedLengths] residue count per polymer chain
  * @returns {Array<[{chain: number, index: number}, {chain: number, index: number}]>}
  */
-export function parseDotBracket(dotBracket, expectedLengths = undefined) {
+export function parseDotBracket(dotBracket, expectedLengths = undefined, chainIds = undefined) {
   /** @type {Array<{chain: number, text: string}>} */
   const segments = [];
   if (typeof dotBracket === "string") {
@@ -117,6 +117,7 @@ export function parseDotBracket(dotBracket, expectedLengths = undefined) {
       let chain;
       if (/^\d+$/.test(key)) chain = Number(key);
       else if (/^chain_\d+$/.test(key)) chain = Number(key.slice(6));
+      else if (Array.isArray(chainIds) && key.length > 0 && chainIds.includes(key)) chain = chainIds.indexOf(key);
       else if (key.length === 1 && isAsciiUpper(key)) chain = key.charCodeAt(0) - 65;
       else throw new Error(`secondaryStructure: invalid chain key ${JSON.stringify(key)}`);
       if (expectedLengths !== undefined && (chain < 0 || chain >= expectedLengths.length)) {
@@ -354,7 +355,7 @@ function chai1Features(batch, constraints) {
  * symmetric `contactMap` [N*N] float32 (>0 in contact, <0 far apart, 0 known in-between)
  * and `contactMapMask` [N*N] float32 (1 where known, 0 where unknown).
  */
-function nucleoFeatures(batch, constraints) {
+function nucleoFeatures(batch, constraints, chainIds = undefined) {
   const tokens = constraintTokens(batch);
   const n = tokens.length;
   const contactMap = new Float32Array(n * n);
@@ -401,7 +402,8 @@ function nucleoFeatures(batch, constraints) {
         throw new Error(`${where}: asym ${c.asym} must be an integer in [0, ${nPolymer - 1}]`);
       }
       const targetChains = c.asym !== undefined ? [chainLengths[c.asym]] : chainLengths;
-      const pairs = parseDotBracket(c.dotBracket, targetChains);
+      const effectiveChainIds = c.asym !== undefined ? undefined : (chainIds ?? batch?.outputChainIds ?? batch?.chainIds);
+      const pairs = parseDotBracket(c.dotBracket, targetChains, effectiveChainIds);
       for (const [a, b] of pairs) {
         const ca = c.asym !== undefined ? c.asym : a.chain;
         const cb = c.asym !== undefined ? c.asym : b.chain;
@@ -481,14 +483,14 @@ function nucleoFeatures(batch, constraints) {
  * @param {?string} family a CONSTRAINT_FAMILIES value, or null for a model trained with neither
  * @param {string} [model] the model's name, for the refusal
  */
-export function applyConstraints(batch, constraints, family, model = "this model") {
+export function applyConstraints(batch, constraints, family, model = "this model", chainIds = undefined) {
   if (constraints === undefined || constraints === null || constraints.length === 0) return batch;
   if (family !== "boltz2" && family !== "chai1" && family !== "nucleo") {
     throw new Error(`${model} was not trained with pocket or contact conditioning and cannot honour the job's`
       + " constraints; boltz2, chai1, and nucleo1 take contact/secondary-structure constraints");
   }
   if (family === "nucleo") {
-    Object.assign(batch, nucleoFeatures(batch, constraints));
+    Object.assign(batch, nucleoFeatures(batch, constraints, chainIds));
     return batch;
   }
   constraints.forEach((c, k) => {

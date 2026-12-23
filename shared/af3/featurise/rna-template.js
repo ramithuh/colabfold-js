@@ -123,12 +123,12 @@ function resolveChainKey(key, batch = undefined, optionsChainIds = undefined) {
   if (typeof key === "number") return key;
   if (/^\d+$/.test(key)) return Number(key);
   if (/^chain_\d+$/.test(key)) return Number(key.slice(6));
-  if (key.length === 1 && key >= "A" && key <= "Z") return key.charCodeAt(0) - 65;
   const ids = batch?.outputChainIds ?? batch?.chainIds ?? optionsChainIds;
-  if (Array.isArray(ids)) {
+  if (Array.isArray(ids) && key.length > 0) {
     const idx = ids.indexOf(key);
     if (idx >= 0) return idx;
   }
+  if (key.length === 1 && key >= "A" && key <= "Z") return key.charCodeAt(0) - 65;
   throw new Error(`rnaTemplateSlotFromStructure: invalid chain key ${JSON.stringify(key)}`);
 }
 
@@ -149,16 +149,26 @@ function assertRnaQueryAsym(batch, nPolymer, asym, label) {
   }
 }
 
+function lookupChainEntry(spec, asym, batch, optionsChainIds) {
+  if (spec[asym] !== undefined) return spec[asym];
+  const id = queryChainId(batch, asym, optionsChainIds);
+  if (id !== undefined && spec[id] !== undefined) return spec[id];
+  const letter = asym < 26 ? String.fromCharCode(65 + asym) : undefined;
+  if (letter !== undefined) {
+    const ids = batch?.outputChainIds ?? batch?.chainIds ?? optionsChainIds;
+    const belongsToOther = Array.isArray(ids) && ids.some((cid, i) => i !== asym && cid === letter);
+    if (!belongsToOther && spec[letter] !== undefined) return spec[letter];
+  }
+  if (spec[`chain_${asym}`] !== undefined) return spec[`chain_${asym}`];
+  return undefined;
+}
+
 function lookupPerChain(spec, asym, defaultValue, batch = undefined, optionsChainIds = undefined) {
   if (spec === undefined || spec === null) return defaultValue;
   if (typeof spec === "number" || Array.isArray(spec) || spec instanceof Map) return spec;
   if (typeof spec === "object") {
-    if (spec[asym] !== undefined) return spec[asym];
-    const id = queryChainId(batch, asym, optionsChainIds);
-    if (id !== undefined && spec[id] !== undefined) return spec[id];
-    const letter = asym < 26 ? String.fromCharCode(65 + asym) : undefined;
-    if (letter !== undefined && spec[letter] !== undefined) return spec[letter];
-    if (spec[`chain_${asym}`] !== undefined) return spec[`chain_${asym}`];
+    const found = lookupChainEntry(spec, asym, batch, optionsChainIds);
+    if (found !== undefined) return found;
   }
   return defaultValue;
 }
@@ -175,13 +185,8 @@ function resolveResidueMap(spec, asym, batch = undefined, optionsChainIds = unde
   // per-chain `{ A: { ... }, B: Map }` (object/Map values) dispatches by chain key.
   const isPerChain = values.some((v) => v !== null && typeof v === "object");
   if (!isPerChain) return spec;
-  if (spec[asym] !== undefined) return spec[asym];
-  const id = queryChainId(batch, asym, optionsChainIds);
-  if (id !== undefined && spec[id] !== undefined) return spec[id];
-  const letter = asym < 26 ? String.fromCharCode(65 + asym) : undefined;
-  if (letter !== undefined && spec[letter] !== undefined) return spec[letter];
-  if (spec[`chain_${asym}`] !== undefined) return spec[`chain_${asym}`];
-  return null;
+  const found = lookupChainEntry(spec, asym, batch, optionsChainIds);
+  return found !== undefined ? found : null;
 }
 
 function isNonEmptyResidueMap(spec) {
