@@ -1959,6 +1959,9 @@ export const NUCLEO1 = Object.freeze({
   familyMsa: "nucleo",
   protenixUnpairedMsa: false,
   nucleicUnknownRepC1: true,
+  // (core nucleo1 bundle carries 447-wide target_feat with no protenix_dn sidecar rows; MSA_PERM_34[31] == 30 already
+  // maps AF3 MSA slot 31 to Nucleo's trained DN column, so protenixDnClass stays inherited as true from PROTENIX2)
+  targetDnClass: false,
   rnaPtm: true,
   defaultRecycles: 9,
   defaultSteps: 200,
@@ -2085,9 +2088,9 @@ export function featuriserDialect(dialect) {
     dropTerminalAtoms: dialect.dropTerminalAtoms,
     dedupeSelfMsa: dialect.dedupeSelfMsa,
     ccdRestype: dialect.ccdRestype,
-    // (stock AlphaFold 3's query-only alignment: a heteromer pairs and drops the unpaired copy - batch.js; Protenix and
-    // Mol-1 the same, cleanup_unpaired_features - colabfold-cpp #52)
-    af3QueryOnlyPairing: dialect === ALPHAFOLD3 || dialect === PROTENIX2 || dialect === MOL1,
+    // (stock AlphaFold 3's query-only alignment: a heteromer pairs and drops the unpaired copy - batch.js; Protenix,
+    // Mol-1 and Nucleo the same, cleanup_unpaired_features - colabfold-cpp #52)
+    af3QueryOnlyPairing: dialect === ALPHAFOLD3 || dialect === PROTENIX2 || dialect === MOL1 || dialect === NUCLEO1,
     // (the Protenix lineage's MSA alphabet keeps unknown DNA (DN) apart from unknown RNA: its one-hot slot 31 - batch.js)
     dnaUnknownMsaSlot: dialect.protenixDnClass === true,
     // (OpenDDE with no alignment: make_dummy_feature's query row and profile are the restype itself - batch.js)

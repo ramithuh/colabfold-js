@@ -55,6 +55,7 @@ describe("nucleo1 dialect and aliases", () => {
     assert.equal(NUCLEO1.familyMsa, "nucleo");
     assert.equal(NUCLEO1.protenixUnpairedMsa, false);
     assert.equal(NUCLEO1.nucleicUnknownRepC1, true);
+    assert.equal(NUCLEO1.targetDnClass, false);
     assert.equal(NUCLEO1.rnaPtm, true);
     assert.equal(NUCLEO1.defaultRecycles, 9);
     assert.equal(NUCLEO1.defaultSteps, 200);
@@ -73,7 +74,15 @@ describe("nucleo1 dialect and aliases", () => {
     assert.equal(NUCLEO1.preSymmetrisedPde, true);
     assert.equal(NUCLEO1.protenixScores, true);
     assert.equal(NUCLEO1.padSingleCondUnknownDna, true);
+    assert.equal(NUCLEO1.protenixDnClass, true);
+    assert.equal(NUCLEO1.dedupeSelfMsa, false);
+    assert.equal(NUCLEO1.mseResidue, "met");
+    assert.equal(NUCLEO1.ligandResidueRestype, false);
+    assert.equal(NUCLEO1.templateBoltzOffsets, false);
     assert.equal(NUCLEO1.msaNativeSample, true);
+    const featDialect = featuriserDialect(NUCLEO1);
+    assert.equal(featDialect.af3QueryOnlyPairing, true);
+    assert.equal(featDialect.dnaUnknownMsaSlot, true);
   });
 
   it("gates rnaPtm strictly to NUCLEO1 and preserves undefined calls for non-Nucleo dialects", () => {
@@ -408,7 +417,7 @@ describe("dialect-scoped Nucleo MSA handling (RNA-only + single-protein paired m
       assert.equal(b.deletionMean.every((v) => v === 0), true, "deletionMean must be all zeros");
       assert.equal(b.msaMask.every((v) => v === 1), true, "msaMask must be all ones");
       for (let t = 0; t < T; t += 1) {
-        const q = b.msa[t];
+        const q = b.msa[t] === 31 ? 30 : b.msa[t];
         for (let k = 0; k < RESTYPES; k += 1) {
           assert.equal(b.profile[t * RESTYPES + k], k === q ? 1 : 0, `profile[${t}, ${k}] must be 1-hot(${q})`);
         }
@@ -427,9 +436,11 @@ describe("dialect-scoped Nucleo MSA handling (RNA-only + single-protein paired m
       assertOneHotZeroDel(b);
     }
 
-    // 2) Single DNA no-MSA -> 2 identical query rows
+    // 2) Single DNA no-MSA -> 2 identical query rows, and DNA unknown N (index 8) uses MSA slot 31 (DN)
     const dnaNoMsa = af3BatchFromA3m(dna, null, { ...featuriserDialect(NUCLEO1), chainKinds: ["dna"] }).batch;
     assert.equal(dnaNoMsa.sequences, 2);
+    assert.equal(dnaNoMsa.msa[8], 31, "DNA unknown N must map to MSA slot 31 (DN) under protenixDnClass");
+    assert.equal(dnaNoMsa.msa[dnaNoMsa.tokens + 8], 31, "row 1 DNA unknown N must map to MSA slot 31 (DN)");
     assert.deepEqual(Array.from(dnaNoMsa.msa.subarray(0, dnaNoMsa.tokens)), Array.from(dnaNoMsa.msa.subarray(dnaNoMsa.tokens, 2 * dnaNoMsa.tokens)));
     assertOneHotZeroDel(dnaNoMsa);
 
@@ -569,15 +580,17 @@ describe("dialect-scoped Nucleo MSA handling (RNA-only + single-protein paired m
     assert.deepEqual(Array.from(bLigOnly.msa), [20, 20, 20]);
     assert.equal(applyNucleoMsa(bLigOnly, []), false);
 
-    // 9) Non-Nucleo dialects stay completely unchanged (PROTENIX2 -> 1 row; ALPHAFOLD3 -> 2 rows on no-MSA / 2 on query-only)
+    // 9) Non-Nucleo dialects stay completely unchanged (PROTENIX2 -> 2 rows per 357f7a0; OPENDDE/BOLTZ2 -> 1 row; ALPHAFOLD3 -> 2 rows)
     const pxNoMsa = af3BatchFromA3m(rna, null, { ...featuriserDialect(PROTENIX2), chainKinds: ["rna"] }).batch;
     const pxQueryOnly = af3BatchFromA3m(rna, rnaQueryOnly, {
       ...featuriserDialect(PROTENIX2), chainKinds: ["rna"], msaColumnKinds: Array(rna.length).fill("rna"),
     }).batch;
+    const openddeNoMsa = af3BatchFromA3m(rna, null, { ...featuriserDialect(DIALECTS.opendde), chainKinds: ["rna"] }).batch;
     const af3NoMsa = af3BatchFromA3m(rna, null, { ...featuriserDialect(ALPHAFOLD3), chainKinds: ["rna"] }).batch;
     const boltzNoMsa = af3BatchFromA3m(rna, null, { ...featuriserDialect(DIALECTS.boltz2), chainKinds: ["rna"] }).batch;
-    assert.equal(pxNoMsa.sequences, 1, "PROTENIX2 single-seq no-MSA must stay 1 row");
-    assert.equal(pxQueryOnly.sequences, 1, "PROTENIX2 query-only must stay 1 row");
+    assert.equal(pxNoMsa.sequences, 2, "PROTENIX2 single-seq no-MSA keeps 2 query rows (357f7a0)");
+    assert.equal(pxQueryOnly.sequences, 2, "PROTENIX2 query-only keeps 2 query rows (357f7a0)");
+    assert.equal(openddeNoMsa.sequences, 1, "OPENDDE single-seq no-MSA must stay 1 row");
     assert.equal(boltzNoMsa.sequences, 1, "BOLTZ2 single-seq no-MSA must stay 1 row");
     assert.equal(af3NoMsa.sequences, 2, "ALPHAFOLD3 single-seq no-MSA preserves its native 2-row behavior");
   });
