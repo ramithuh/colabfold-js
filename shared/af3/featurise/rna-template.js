@@ -3,8 +3,8 @@
  * `nucleo/model/modules/rna_template.py` Supplementary Algorithm 3).
  *
  * Each template slot holds per-token coordinates (`coords`: Float32Array[tokens * 3]) and validity
- * (`mask`: Float32Array[tokens]). Polymer tokens take their residue's `C1'` coordinate; ligand tokens
- * take their matching atom coordinate.
+ * (`mask`: Float32Array[tokens]). RNA polymer tokens take their residue's `ATOM` `C1'` (or legacy `C1*`)
+ * coordinate from the first model of the template structure; non-RNA chains stay unconditioned.
  *
  * Distance binning uses Nucleo's exact strict open intervals (`nucleo/model/utils.py:194`):
  *   lower[b] = 3.25 + 1.25 * b,  upper[b] = 4.50 + 1.25 * b  (b = 0..38, 39 bins)
@@ -22,89 +22,140 @@ export const RNA_TEMPLATE_BINS = 39;
 /** Upstream `nucleo/data/conditioning/slots.py:MAX_TEMPLATE_SLOTS` (`data.template.max_template_features`). */
 export const MAX_RNA_TEMPLATE_SLOTS = 4;
 
+/**
+ * Residue names explicitly excluded from RNA template C1' extraction:
+ * the 20 standard amino acids + UNK/MSE/SEC/PYL, plus standard DNA residues.
+ * `HETATM` records (ATP/GTP/NAD/FAD/etc. carrying a C1' atom) are rejected separately via ATOM-only filtering.
+ */
+const NON_RNA_RESIDUES = new Set([
+  "ALA", "ARG", "ASN", "ASP", "CYS",
+  "GLN", "GLU", "GLY", "HIS", "ILE",
+  "LEU", "LYS", "MET", "PHE", "PRO",
+  "SER", "THR", "TRP", "TYR", "VAL",
+  "UNK", "MSE", "SEC", "PYL",
+  "DA", "DC", "DG", "DT", "DN", "DI", "DU",
+]);
+
+function isRnaTemplateResidue(resName) {
+  const upper = (resName ?? "").trim().toUpperCase();
+  return upper.length > 0 && upper !== "." && upper !== "?" && !NON_RNA_RESIDUES.has(upper);
+}
+
 function parseStructurePositions(text) {
   const c1Positions = new Map();
   const c1Exact = new Set();
-  const atomPositions = new Map();
-  const chainOrder = [];
-  const seenChains = new Set();
-  const noteChain = (chain) => {
-    if (!seenChains.has(chain)) { seenChains.add(chain); chainOrder.push(chain); }
+  const rnaTemplateChains = [];
+  const seenRnaChains = new Set();
+  const noteRnaChain = (chain) => {
+    if (!seenRnaChains.has(chain)) { seenRnaChains.add(chain); rnaTemplateChains.push(chain); }
   };
-  const recordC1 = (baseKey, name, pos) => {
+  const recordRnaC1 = (chain, resSeq, name, pos) => {
+    if (name !== "C1'" && name !== "C1*") return;
+    const baseKey = `${chain}:${resSeq}`;
     if (name === "C1'") {
-      if (!c1Exact.has(baseKey)) { c1Exact.add(baseKey); c1Positions.set(baseKey, pos); }
-    } else if (name === "C1*" && !c1Positions.has(baseKey)) {
+      if (!c1Exact.has(baseKey)) {
+        c1Exact.add(baseKey);
+        c1Positions.set(baseKey, pos);
+        noteRnaChain(chain);
+      }
+    } else if (!c1Positions.has(baseKey)) {
       c1Positions.set(baseKey, pos);
+      noteRnaChain(chain);
     }
   };
 
   if (text.includes("_atom_site.")) {
     const raw = parseCIFAtoms(text);
-    const keep = chosenAltLocs(raw.map((a) => ({
-      key: `${a.chain}:${a.resSeq}${a.iCode}`, altLoc: a.altLoc, occupancy: a.occupancy,
-    })));
+    const rnaAtoms = [];
+    const altInput = [];
     for (const a of raw) {
+      if (a.hetero) continue;
+      if (!isRnaTemplateResidue(a.resName)) continue;
       if (!Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(a.z)) continue;
       if (!Number.isFinite(a.resSeq)) continue;
+      rnaAtoms.push(a);
+      altInput.push({
+        key: `${a.chain}:${a.resSeq}${a.iCode}`,
+        altLoc: a.altLoc,
+        occupancy: a.occupancy,
+      });
+    }
+    const keep = chosenAltLocs(altInput);
+    for (const a of rnaAtoms) {
       const resKey = `${a.chain}:${a.resSeq}${a.iCode}`;
       if (a.altLoc !== "" && keep.get(resKey) !== a.altLoc) continue;
-      noteChain(a.chain);
-      const pos = [a.x, a.y, a.z];
-      const baseKey = `${a.chain}:${a.resSeq}`;
-      recordC1(baseKey, a.name, pos);
-      const atomKey = `${baseKey}:${a.name}`;
-      if (!atomPositions.has(atomKey)) atomPositions.set(atomKey, pos);
+      recordRnaC1(a.chain, a.resSeq, a.name, [a.x, a.y, a.z]);
     }
   } else {
-    const atoms = coordinateAtoms(text);
-    const keep = chosenAltLocs(atoms.points.map((_, i) => ({
-      key: `${atoms.chains[i]}:${atoms.residues[i]}`, altLoc: atoms.altLocs[i], occupancy: atoms.occupancies[i],
-    })));
+    const atoms = coordinateAtoms(text, { firstModelOnly: true });
+    const rnaIndices = [];
+    const altInput = [];
     for (let i = 0; i < atoms.points.length; i += 1) {
+      if (atoms.hetero[i]) continue;
+      if (!isRnaTemplateResidue(atoms.residueNames[i])) continue;
+      rnaIndices.push(i);
+      altInput.push({
+        key: `${atoms.chains[i]}:${atoms.residues[i]}`,
+        altLoc: atoms.altLocs[i],
+        occupancy: atoms.occupancies[i],
+      });
+    }
+    const keep = chosenAltLocs(altInput);
+    for (const i of rnaIndices) {
       const chain = atoms.chains[i];
       const resKey = `${chain}:${atoms.residues[i]}`;
       if (atoms.altLocs[i] !== "" && keep.get(resKey) !== atoms.altLocs[i]) continue;
       const resSeq = parseInt(atoms.residues[i], 10);
       if (!Number.isFinite(resSeq)) continue;
-      noteChain(chain);
-      const baseKey = `${chain}:${resSeq}`;
-      recordC1(baseKey, atoms.names[i], atoms.points[i]);
-      const atomKey = `${baseKey}:${atoms.names[i]}`;
-      if (!atomPositions.has(atomKey)) atomPositions.set(atomKey, atoms.points[i]);
+      recordRnaC1(chain, resSeq, atoms.names[i], atoms.points[i]);
     }
   }
-  return { c1Positions, atomPositions, chainOrder };
+  return { c1Positions, rnaTemplateChains };
 }
 
-function tokenAtomName(batch, token) {
-  const dense = batch.refMask.length / batch.asymId.length;
-  for (let slot = 0; slot < dense; slot += 1) {
-    const flat = token * dense + slot;
-    if (batch.refMask[flat] === 0) continue;
-    let name = "";
-    for (let c = 0; c < 4; c += 1) {
-      const v = batch.refAtomNameChars[flat * 4 + c];
-      if (v > 0 && v < 64) name += String.fromCharCode(v + 32);
-    }
-    return name.trim();
-  }
-  return "";
+function queryChainId(batch, asym, optionsChainIds = undefined) {
+  const id = batch?.outputChainIds?.[asym] || batch?.chainIds?.[asym] || optionsChainIds?.[asym];
+  if (typeof id === "string" && id.length > 0) return id;
+  return asym < 26 ? String.fromCharCode(65 + asym) : undefined;
 }
 
-function resolveChainKey(key) {
+function resolveChainKey(key, batch = undefined, optionsChainIds = undefined) {
   if (typeof key === "number") return key;
   if (/^\d+$/.test(key)) return Number(key);
   if (/^chain_\d+$/.test(key)) return Number(key.slice(6));
   if (key.length === 1 && key >= "A" && key <= "Z") return key.charCodeAt(0) - 65;
+  const ids = batch?.outputChainIds ?? batch?.chainIds ?? optionsChainIds;
+  if (Array.isArray(ids)) {
+    const idx = ids.indexOf(key);
+    if (idx >= 0) return idx;
+  }
   throw new Error(`rnaTemplateSlotFromStructure: invalid chain key ${JSON.stringify(key)}`);
 }
 
-function lookupPerChain(spec, asym, defaultValue) {
+function assertRnaQueryAsym(batch, nPolymer, asym, label) {
+  if (!Number.isInteger(asym) || asym < 0) {
+    throw new Error(`rnaTemplateSlotFromStructure: ${label} chain ${asym} must be a non-negative integer`);
+  }
+  if (asym >= nPolymer) {
+    throw new Error(
+      `rnaTemplateSlotFromStructure: ${label} targets non-polymer/ligand chain ${asym}; RNA templates can only condition RNA chains`,
+    );
+  }
+  const kind = batch.chainKinds?.[asym] ?? "protein";
+  if (kind !== "rna") {
+    throw new Error(
+      `rnaTemplateSlotFromStructure: ${label} targets ${kind} chain ${asym}; RNA templates can only condition RNA chains`,
+    );
+  }
+}
+
+function lookupPerChain(spec, asym, defaultValue, batch = undefined, optionsChainIds = undefined) {
   if (spec === undefined || spec === null) return defaultValue;
   if (typeof spec === "number" || Array.isArray(spec) || spec instanceof Map) return spec;
   if (typeof spec === "object") {
     if (spec[asym] !== undefined) return spec[asym];
+    const id = queryChainId(batch, asym, optionsChainIds);
+    if (id !== undefined && spec[id] !== undefined) return spec[id];
     const letter = asym < 26 ? String.fromCharCode(65 + asym) : undefined;
     if (letter !== undefined && spec[letter] !== undefined) return spec[letter];
     if (spec[`chain_${asym}`] !== undefined) return spec[`chain_${asym}`];
@@ -112,7 +163,7 @@ function lookupPerChain(spec, asym, defaultValue) {
   return defaultValue;
 }
 
-function resolveResidueMap(spec, asym) {
+function resolveResidueMap(spec, asym, batch = undefined, optionsChainIds = undefined) {
   if (spec === undefined || spec === null) return null;
   if (spec instanceof Map) return spec;
   if (typeof spec !== "object" || Array.isArray(spec)) {
@@ -125,6 +176,8 @@ function resolveResidueMap(spec, asym) {
   const isPerChain = values.some((v) => v !== null && typeof v === "object");
   if (!isPerChain) return spec;
   if (spec[asym] !== undefined) return spec[asym];
+  const id = queryChainId(batch, asym, optionsChainIds);
+  if (id !== undefined && spec[id] !== undefined) return spec[id];
   const letter = asym < 26 ? String.fromCharCode(65 + asym) : undefined;
   if (letter !== undefined && spec[letter] !== undefined) return spec[letter];
   if (spec[`chain_${asym}`] !== undefined) return spec[`chain_${asym}`];
@@ -151,6 +204,7 @@ function isNonEmptyResidueMap(spec) {
  *   chain?: string,
  *   queryChain?: number,
  *   chainMap?: Record<string|number, string>,
+ *   chainIds?: string[],
  *   residueOffset?: number | Record<string|number, number>,
  *   residueMap?: Map<number, number> | Record<number, number> | Record<string|number, Map<number, number> | Record<number, number>>,
  *   ranges?: Array<[number, number]> | Record<string|number, Array<[number, number]>>,
@@ -161,24 +215,93 @@ function isNonEmptyResidueMap(spec) {
 export function rnaTemplateSlotFromStructure(text, batch, options = {}) {
   const tokens = batch.asymId.length;
   const nPolymer = (batch.chains ?? batch.chainLengths).length;
-  const { c1Positions, atomPositions, chainOrder } = parseStructurePositions(text);
+  const { c1Positions, rnaTemplateChains } = parseStructurePositions(text);
+  const rnaTemplateChainSet = new Set(rnaTemplateChains);
 
-  // Build query asym -> file chain mapping.
+  const rnaQueryAsyms = [];
+  for (let asym = 0; asym < nPolymer; asym += 1) {
+    if ((batch.chainKinds?.[asym] ?? "protein") === "rna") rnaQueryAsyms.push(asym);
+  }
+
+  const hasChainMap = options.chainMap !== undefined && options.chainMap !== null;
+  const hasChain = options.chain !== undefined && options.chain !== null;
+  const hasQueryChain = options.queryChain !== undefined && options.queryChain !== null;
+
+  // Build query RNA asym -> file RNA chain mapping.
   const chainMap = new Map();
-  if (options.chainMap !== undefined) {
-    for (const [k, fileChain] of Object.entries(options.chainMap)) {
-      chainMap.set(resolveChainKey(k), fileChain);
+  if (hasChainMap) {
+    if (typeof options.chainMap !== "object" || Array.isArray(options.chainMap)) {
+      throw new Error("rnaTemplateSlotFromStructure: chainMap must map query chains to file chain IDs");
     }
-  } else if (options.chain !== undefined) {
-    chainMap.set(options.queryChain ?? 0, options.chain);
-  } else if (options.queryChain !== undefined) {
-    const fallback = chainOrder[0];
-    if (fallback !== undefined) chainMap.set(options.queryChain, fallback);
+    const entries = [];
+    for (const [k, fileChain] of Object.entries(options.chainMap)) {
+      const asym = resolveChainKey(k, batch, options.chainIds);
+      assertRnaQueryAsym(batch, nPolymer, asym, "chainMap");
+      entries.push([asym, fileChain]);
+    }
+    if (rnaTemplateChains.length === 0) {
+      if (options.allowEmpty === true) {
+        return { coords: new Float32Array(tokens * 3), mask: new Float32Array(tokens), covered: 0 };
+      }
+      throw new Error("RNA template structure: no RNA chains with C1' atoms found in template");
+    }
+    for (const [asym, fileChain] of entries) {
+      if (rnaTemplateChainSet.has(fileChain)) chainMap.set(asym, fileChain);
+    }
+  } else if (hasChain) {
+    let asym;
+    if (hasQueryChain) {
+      asym = options.queryChain;
+      assertRnaQueryAsym(batch, nPolymer, asym, "queryChain");
+    } else {
+      if (rnaQueryAsyms.length === 0) {
+        throw new Error("rnaTemplateSlotFromStructure: query has no RNA chains; RNA templates can only condition RNA chains");
+      }
+      asym = rnaQueryAsyms[0];
+    }
+    if (rnaTemplateChains.length === 0) {
+      if (options.allowEmpty === true) {
+        return { coords: new Float32Array(tokens * 3), mask: new Float32Array(tokens), covered: 0 };
+      }
+      throw new Error("RNA template structure: no RNA chains with C1' atoms found in template");
+    }
+    if (rnaTemplateChainSet.has(options.chain)) chainMap.set(asym, options.chain);
+  } else if (hasQueryChain) {
+    const asym = options.queryChain;
+    assertRnaQueryAsym(batch, nPolymer, asym, "queryChain");
+    if (rnaTemplateChains.length === 0) {
+      if (options.allowEmpty === true) {
+        return { coords: new Float32Array(tokens * 3), mask: new Float32Array(tokens), covered: 0 };
+      }
+      throw new Error("RNA template structure: no RNA chains with C1' atoms found in template");
+    }
+    chainMap.set(asym, rnaTemplateChains[0]);
   } else {
-    for (let asym = 0; asym < nPolymer; asym += 1) {
-      const letter = asym < 26 ? String.fromCharCode(65 + asym) : undefined;
-      if (letter !== undefined && chainOrder.includes(letter)) chainMap.set(asym, letter);
-      else if (chainOrder[asym] !== undefined) chainMap.set(asym, chainOrder[asym]);
+    if (rnaTemplateChains.length === 0) {
+      if (options.allowEmpty === true) {
+        return { coords: new Float32Array(tokens * 3), mask: new Float32Array(tokens), covered: 0 };
+      }
+      throw new Error("RNA template structure: no RNA chains with C1' atoms found in template");
+    }
+    if (rnaQueryAsyms.length === 0) {
+      if (options.allowEmpty === true) {
+        return { coords: new Float32Array(tokens * 3), mask: new Float32Array(tokens), covered: 0 };
+      }
+      throw new Error("RNA template structure: query has no RNA chains to condition");
+    }
+    // First attempt chain-ID matching strictly between RNA query chains and extracted RNA template chains.
+    for (const asym of rnaQueryAsyms) {
+      const qId = queryChainId(batch, asym, options.chainIds);
+      if (qId !== undefined && rnaTemplateChainSet.has(qId)) {
+        chainMap.set(asym, qId);
+      }
+    }
+    // Only if 0 RNA query chains matched by chain ID, fall back to positional matching strictly among RNA chains.
+    if (chainMap.size === 0) {
+      const count = Math.min(rnaQueryAsyms.length, rnaTemplateChains.length);
+      for (let i = 0; i < count; i += 1) {
+        chainMap.set(rnaQueryAsyms[i], rnaTemplateChains[i]);
+      }
     }
   }
 
@@ -193,19 +316,17 @@ export function rnaTemplateSlotFromStructure(text, batch, options = {}) {
     const fileChain = chainMap.get(asym);
     if (fileChain === undefined) continue;
     const resId = batch.residueIndex[t];
-    const ranges = lookupPerChain(options.ranges, asym, null);
+    const ranges = lookupPerChain(options.ranges, asym, null, batch, options.chainIds);
     if (ranges !== null && !ranges.some(([lo, hi]) => resId >= lo && resId <= hi)) continue;
 
-    const rawResMap = resolveResidueMap(options.residueMap, asym);
+    const rawResMap = resolveResidueMap(options.residueMap, asym, batch, options.chainIds);
     let fileRes;
     if (rawResMap instanceof Map) fileRes = rawResMap.get(resId);
     else if (rawResMap !== null && typeof rawResMap === "object") fileRes = rawResMap[resId];
-    else fileRes = resId - lookupPerChain(options.residueOffset, asym, 0);
+    else fileRes = resId - lookupPerChain(options.residueOffset, asym, 0, batch, options.chainIds);
     if (fileRes === undefined || fileRes === null) continue;
 
-    const pos = asym < nPolymer
-      ? c1Positions.get(`${fileChain}:${fileRes}`)
-      : atomPositions.get(`${fileChain}:${fileRes}:${tokenAtomName(batch, t)}`);
+    const pos = c1Positions.get(`${fileChain}:${fileRes}`);
     if (pos !== undefined) {
       coords[t * 3] = pos[0];
       coords[t * 3 + 1] = pos[1];

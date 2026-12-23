@@ -48,6 +48,9 @@ const Z = [46, 54];
  * Every coordinate-bearing line of a PDB, as points.
  *
  * @param {string} pdb
+ * @param {{firstModelOnly?: boolean}} [options] when `firstModelOnly` is true,
+ *   accept atoms before any `MODEL` or inside the first `MODEL` block and stop
+ *   at the first `ENDMDL` (or a second `MODEL` record if `ENDMDL` is absent).
  * @returns {{lines: string[], at: number[], points: number[][],
  *            names: string[], chains: string[], residueNames: string[],
  *            residues: string[]}} `at[i]` is the line index point `i` came
@@ -56,7 +59,7 @@ const Z = [46, 54];
  *   template's residue map has to use, because grouping by position in this
  *   list closes up every gap the structure has.
  */
-export function coordinateAtoms(pdb) {
+export function coordinateAtoms(pdb, { firstModelOnly = false } = {}) {
   const lines = pdb.split("\n");
   const at = [];
   const points = [];
@@ -68,9 +71,18 @@ export function coordinateAtoms(pdb) {
   const hetero = [];
   const altLocs = [];
   const occupancies = [];
+  let seenModel = false;
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     const record = line.slice(...RECORD);
+    if (firstModelOnly) {
+      if (record === "ENDMDL" && (line.length === 6 || /\s/.test(line[6]))) break;
+      if (record.startsWith("MODEL") && (record.length === 5 || /\s/.test(record[5]))) {
+        if (seenModel) break;
+        seenModel = true;
+        continue;
+      }
+    }
     if (record !== "ATOM  " && record !== "HETATM") continue;
     const x = Number(line.slice(...X));
     const y = Number(line.slice(...Y));

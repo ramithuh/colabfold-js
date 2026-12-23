@@ -690,6 +690,7 @@ export async function foldAf3(options) {
         chain: template.chainId,
         queryChain: template.chain,
         chainMap: template.chainMap,
+        ...(options.chainIds === undefined ? {} : { chainIds: options.chainIds }),
         residueOffset: template.residueOffset,
         residueMap: template.residueMap,
         ranges: template.ranges,

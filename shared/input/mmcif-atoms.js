@@ -34,6 +34,7 @@
 export function parseCIFAtoms(text) {
   const lines = text.split("\n");
   const atoms = [];
+  let firstModel = null;
   let i = 0;
   while (i < lines.length) {
     if (lines[i].trim() !== "loop_") {
@@ -54,21 +55,20 @@ export function parseCIFAtoms(text) {
     const col = Object.fromEntries(columns.map((c, k) => [c.replace("_atom_site.", ""), k]));
     const pick = (row, key, fallback = "") => (col[key] === undefined ? fallback : row[col[key]]);
 
-    let firstModel = null;
     for (; j < lines.length; j++) {
       const line = lines[j].trim();
-      if (line === "" || line.startsWith("#") || line.startsWith("loop_")) break;
+      if (line === "" || line.startsWith("#") || line.startsWith("_") || line.startsWith("loop_")) break;
       const row = line.match(/'[^']*'|"[^"]*"|\S+/g)?.map((s) => s.replace(/^['"]|['"]$/g, ""));
       if (!row || row.length < columns.length) continue;
 
       const model = pick(row, "pdbx_PDB_model_num", "1");
       if (firstModel === null) firstModel = model;
-      if (model !== firstModel) break;
+      if (model !== firstModel) continue;
 
       const iCode = pick(row, "pdbx_PDB_ins_code", "");
       const altLoc = pick(row, "label_alt_id", "");
       atoms.push({
-        hetero: pick(row, "group_PDB", "ATOM") === "HETATM",
+        hetero: pick(row, "group_PDB", "ATOM").toUpperCase() !== "ATOM",
         name: pick(row, "auth_atom_id", pick(row, "label_atom_id", "")),
         altLoc: altLoc === "." || altLoc === "?" ? "" : altLoc,
         resName: pick(row, "auth_comp_id", pick(row, "label_comp_id", "")).toUpperCase(),

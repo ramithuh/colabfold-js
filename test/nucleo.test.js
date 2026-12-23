@@ -34,6 +34,7 @@ import { MANIFEST as NUCLEO1_MANIFEST } from "../shared/bundles/manifests/nucleo
 import {
   af3TmScores, chainTmInfo, interfaceTmTerm, tmPerBinFor, tmScoreD0, tmScoreRnaD0, tmTermsFromLogits,
 } from "../shared/heads/tm-score.js";
+import { coordinateAtoms } from "../shared/heads/superpose-pdb.js";
 import { confidenceJson } from "../fold/output/prediction-results.js";
 import { foldAf3 } from "../fold/af3/model.js";
 
@@ -1287,5 +1288,231 @@ describe("RnaTemplateEmbedder C1' featurisation and strict binning (nucleo1)", (
       () => normalizeRnaTemplateSlots(Array.from({ length: MAX_RNA_TEMPLATE_SLOTS + 1 }, () => slotPdb), 5),
       /at most 4 RNA template slots/,
     );
+  });
+
+  it("maps RNA-only templates onto RNP queries without conditioning protein chains (NB-17)", () => {
+    const { batch } = af3BatchFromA3m("ACDEF:GCAUG", null, {
+      ...featuriserDialect(NUCLEO1),
+      chainKinds: ["protein", "rna"],
+    });
+    for (const text of [MINI_PDB, MINI_CIF]) {
+      const slot = rnaTemplateSlotFromStructure(text, batch);
+      assert.equal(slot.covered, 5);
+      // Protein chain A (tokens 0..4) must stay completely unconditioned (mask === 0, coords === 0).
+      assert.deepEqual(Array.from(slot.mask.subarray(0, 5)), [0, 0, 0, 0, 0]);
+      assert.deepEqual(Array.from(slot.coords.subarray(0, 15)), Array(15).fill(0));
+      // RNA chain B (tokens 5..9) must map 100% to template chain A.
+      assert.deepEqual(Array.from(slot.mask.subarray(5, 10)), [1, 1, 1, 1, 1]);
+      assert.equal(slot.coords[5 * 3], 0.0);
+      assert.equal(slot.coords[6 * 3], 3.25);
+      assert.equal(slot.coords[9 * 3], 52.0);
+    }
+  });
+
+  it("maps RNA query onto RNP template PDB/mmCIF skipping protein chains and HETATM ATP C1' (NB-17 + NB-18)", () => {
+    const rnpPdb = [
+      "ATOM      1  CA  ALA A   1       1.000   2.000   3.000  1.00 90.00           C",
+      "ATOM      2  CA  GLY A   2       4.000   5.000   6.000  1.00 90.00           C",
+      "HETATM    3  C1' ATP A   1      99.000  99.000  99.000  1.00 90.00           C",
+      "ATOM      4  C1'   G B   1       0.000   0.000   0.000  1.00 90.00           C",
+      "ATOM      5  C1'   C B   2       3.250   0.000   0.000  1.00 90.00           C",
+      "ATOM      6  C1'   A B   3       4.500   0.000   0.000  1.00 90.00           C",
+      "ATOM      7  C1'   U B   4       5.000   0.000   0.000  1.00 90.00           C",
+      "ATOM      8  C1'   G B   5      52.000   0.000   0.000  1.00 90.00           C",
+    ].join("\n");
+    const rnpCif = [
+      "data_rnp",
+      "loop_",
+      "_atom_site.group_PDB",
+      "_atom_site.auth_atom_id",
+      "_atom_site.auth_comp_id",
+      "_atom_site.auth_asym_id",
+      "_atom_site.auth_seq_id",
+      "_atom_site.Cartn_x",
+      "_atom_site.Cartn_y",
+      "_atom_site.Cartn_z",
+      "_atom_site.occupancy",
+      "ATOM CA ALA A 1 1.0 2.0 3.0 1.0",
+      "HETATM \"C1'\" ATP A 1 99.0 99.0 99.0 1.0",
+      "ATOM \"C1'\" G B 1 0.0 0.0 0.0 1.0",
+      "ATOM \"C1'\" C B 2 3.25 0.0 0.0 1.0",
+      "ATOM \"C1'\" A B 3 4.5 0.0 0.0 1.0",
+      "ATOM \"C1'\" U B 4 5.0 0.0 0.0 1.0",
+      "ATOM \"C1'\" G B 5 52.0 0.0 0.0 1.0",
+    ].join("\n");
+    const { batch } = af3BatchFromA3m("GCAUG", null, {
+      ...featuriserDialect(NUCLEO1),
+      chainKinds: ["rna"],
+    });
+    for (const text of [rnpPdb, rnpCif]) {
+      const slot = rnaTemplateSlotFromStructure(text, batch);
+      assert.equal(slot.covered, 5);
+      assert.deepEqual(Array.from(slot.mask), [1, 1, 1, 1, 1]);
+      assert.equal(slot.coords[0], 0.0);
+      assert.equal(slot.coords[3], 3.25);
+      assert.equal(slot.coords[12], 52.0);
+    }
+  });
+
+  it("rejects templates containing only protein + HETATM ATP C1' + DNA C1' (NB-18)", () => {
+    const nonRnaPdb = [
+      "ATOM      1  CA  ALA A   1       1.000   2.000   3.000  1.00 90.00           C",
+      "ATOM      2  CA  MSE A   2       2.000   2.000   3.000  1.00 90.00           C",
+      "HETATM    3  C1' ATP A   1       0.000   0.000   0.000  1.00 90.00           C",
+      "HETATM    4  C1' GTP A   2       3.500   0.000   0.000  1.00 90.00           C",
+      "HETATM    5  C1' NAD A   3       7.000   0.000   0.000  1.00 90.00           C",
+      "ATOM      6  C1'  DA B   1       0.000   1.000   0.000  1.00 90.00           C",
+      "ATOM      7  C1'  DC B   2       3.500   1.000   0.000  1.00 90.00           C",
+      "ATOM      8  C1'  DG B   3       7.000   1.000   0.000  1.00 90.00           C",
+      "ATOM      9  C1'  DT B   4      10.500   1.000   0.000  1.00 90.00           C",
+      "ATOM     10  C1'  DN B   5      14.000   1.000   0.000  1.00 90.00           C",
+    ].join("\n");
+    const nonRnaCif = [
+      "data_nonrna",
+      "loop_",
+      "_atom_site.group_PDB",
+      "_atom_site.auth_atom_id",
+      "_atom_site.auth_comp_id",
+      "_atom_site.auth_asym_id",
+      "_atom_site.auth_seq_id",
+      "_atom_site.Cartn_x",
+      "_atom_site.Cartn_y",
+      "_atom_site.Cartn_z",
+      "_atom_site.occupancy",
+      "ATOM CA ALA A 1 1.0 2.0 3.0 1.0",
+      "HETATM \"C1'\" ATP A 1 0.0 0.0 0.0 1.0",
+      "HETATM \"C1'\" FAD A 2 3.5 0.0 0.0 1.0",
+      "ATOM \"C1'\" DA B 1 0.0 1.0 0.0 1.0",
+      "ATOM \"C1'\" DC B 2 3.5 1.0 0.0 1.0",
+      "ATOM \"C1'\" DG B 3 7.0 1.0 0.0 1.0",
+      "ATOM \"C1'\" DT B 4 10.5 1.0 0.0 1.0",
+    ].join("\n");
+    const { batch } = af3BatchFromA3m("GCAUG", null, {
+      ...featuriserDialect(NUCLEO1),
+      chainKinds: ["rna"],
+    });
+    assert.throws(
+      () => rnaTemplateSlotFromStructure(nonRnaPdb, batch),
+      /no RNA chains with C1' atoms found in template/,
+    );
+    assert.throws(
+      () => rnaTemplateSlotFromStructure(nonRnaCif, batch),
+      /no RNA chains with C1' atoms found in template/,
+    );
+  });
+
+  it("reads only Model 1 from multi-model NMR PDB and mmCIF templates while preserving default coordinateAtoms (NB-19)", () => {
+    const nmrPdb = [
+      "MODEL        1",
+      "ATOM      1  C1'   G A   1       1.000   2.000   3.000  1.00 90.00           C",
+      "ATOM      2  C1'   C A   2       6.000   2.000   3.000  1.00 90.00           C",
+      "ATOM      3  C1'   A A   3      11.000   2.000   3.000  1.00 90.00           C",
+      "ENDMDL",
+      "MODEL        2",
+      "ATOM      1  C1'   G A   1      91.000  92.000  93.000  1.00 90.00           C",
+      "ATOM      2  C1'   C A   2      96.000  92.000  93.000  1.00 90.00           C",
+      "ATOM      3  C1'   A A   3      99.000  92.000  93.000  1.00 90.00           C",
+      "ATOM      4  C1'   U A   4      88.000  88.000  88.000  1.00 90.00           C",
+      "ENDMDL",
+    ].join("\n");
+    const nmrCif = [
+      "data_nmr",
+      "loop_",
+      "_atom_site.group_PDB",
+      "_atom_site.auth_atom_id",
+      "_atom_site.auth_comp_id",
+      "_atom_site.auth_asym_id",
+      "_atom_site.auth_seq_id",
+      "_atom_site.Cartn_x",
+      "_atom_site.Cartn_y",
+      "_atom_site.Cartn_z",
+      "_atom_site.occupancy",
+      "_atom_site.pdbx_PDB_model_num",
+      "ATOM \"C1'\" G A 1 1.0 2.0 3.0 1.0 1",
+      "ATOM \"C1'\" C A 2 6.0 2.0 3.0 1.0 1",
+      "ATOM \"C1'\" G A 1 91.0 92.0 93.0 1.0 2",
+      "ATOM \"C1'\" A A 3 11.0 2.0 3.0 1.0 1",
+      "ATOM \"C1'\" U A 4 88.0 88.0 88.0 1.0 2",
+    ].join("\n");
+
+    // Default coordinateAtoms (firstModelOnly=false) remains untouched and parses all 7 lines;
+    // opt-in firstModelOnly=true keeps strictly Model 1 (3 lines).
+    assert.equal(coordinateAtoms(nmrPdb).points.length, 7);
+    assert.equal(coordinateAtoms(nmrPdb, { firstModelOnly: true }).points.length, 3);
+
+    const { batch } = af3BatchFromA3m("GCAU", null, {
+      ...featuriserDialect(NUCLEO1),
+      chainKinds: ["rna"],
+    });
+    for (const text of [nmrPdb, nmrCif]) {
+      const slot = rnaTemplateSlotFromStructure(text, batch);
+      assert.equal(slot.covered, 3, "Model 2 extra residue U4 must not be included");
+      assert.deepEqual(Array.from(slot.mask), [1, 1, 1, 0]);
+      assert.deepEqual(Array.from(slot.coords.subarray(0, 9)), [1, 2, 3, 6, 2, 3, 11, 2, 3]);
+      assert.deepEqual(Array.from(slot.coords.subarray(9, 12)), [0, 0, 0]);
+    }
+  });
+
+  it("refuses explicit chainMap or queryChain targeting protein, DNA, or ligand chains (NB-17)", () => {
+    const { batch } = af3BatchFromA3m("ACDEF:ATCG:GCAUG", null, {
+      ...featuriserDialect(NUCLEO1),
+      chainKinds: ["protein", "dna", "rna"],
+      ligands: [MG_ION],
+    });
+    assert.throws(
+      () => rnaTemplateSlotFromStructure(MINI_PDB, batch, { chainMap: { A: "A" } }),
+      /protein chain 0/,
+    );
+    assert.throws(
+      () => rnaTemplateSlotFromStructure(MINI_PDB, batch, { chainMap: { 0: "A", 2: "A" } }),
+      /protein chain 0/,
+    );
+    assert.throws(
+      () => rnaTemplateSlotFromStructure(MINI_PDB, batch, { chainMap: { B: "A" } }),
+      /dna chain 1/,
+    );
+    assert.throws(
+      () => rnaTemplateSlotFromStructure(MINI_PDB, batch, { chainMap: { 3: "A" } }),
+      /non-polymer\/ligand chain 3/,
+    );
+    assert.throws(
+      () => rnaTemplateSlotFromStructure(MINI_PDB, batch, { queryChain: 0, chain: "A" }),
+      /protein chain 0/,
+    );
+    // Explicit chainMap targeting the RNA chain C (asym 2) succeeds cleanly
+    const ok = rnaTemplateSlotFromStructure(MINI_PDB, batch, { chainMap: { C: "A" } });
+    assert.equal(ok.covered, 5);
+    assert.deepEqual(Array.from(ok.mask.subarray(0, 9)), Array(9).fill(0));
+    assert.deepEqual(Array.from(ok.mask.subarray(9, 14)), [1, 1, 1, 1, 1]);
+    assert.equal(ok.mask[14], 0);
+  });
+
+  it("conditions only matching chain IDs on multi-RNA queries without spurious positional fallback (NB-17)", () => {
+    const onlyChainCPdb = MINI_PDB.replaceAll(" A   ", " C   ");
+    const { batch } = af3BatchFromA3m("GCAUG:GCAUG:GCAUG", null, {
+      ...featuriserDialect(NUCLEO1),
+      chainKinds: ["rna", "rna", "rna"],
+    });
+    const slot = rnaTemplateSlotFromStructure(onlyChainCPdb, batch);
+    assert.equal(slot.covered, 5);
+    // RNA A (0..4) and RNA B (5..9) must stay unconditioned; ONLY RNA C (10..14) is conditioned.
+    assert.deepEqual(Array.from(slot.mask.subarray(0, 10)), Array(10).fill(0));
+    assert.deepEqual(Array.from(slot.mask.subarray(10, 15)), [1, 1, 1, 1, 1]);
+    assert.equal(slot.coords[10 * 3], 0.0);
+    assert.equal(slot.coords[11 * 3], 3.25);
+    assert.equal(slot.coords[14 * 3], 52.0);
+
+    // Custom batch.outputChainIds matching works the same way
+    const batchCustom = { ...batch, outputChainIds: ["R1", "R2", "C"] };
+    const slotCustom = rnaTemplateSlotFromStructure(onlyChainCPdb, batchCustom);
+    assert.deepEqual(Array.from(slotCustom.mask.subarray(0, 10)), Array(10).fill(0));
+    assert.deepEqual(Array.from(slotCustom.mask.subarray(10, 15)), [1, 1, 1, 1, 1]);
+
+    // When 0 RNA chain IDs match, positional fallback maps RNA chains strictly in order
+    const onlyChainXPdb = MINI_PDB.replaceAll(" A   ", " X   ");
+    const slotFallback = rnaTemplateSlotFromStructure(onlyChainXPdb, batch);
+    assert.equal(slotFallback.covered, 5);
+    assert.deepEqual(Array.from(slotFallback.mask.subarray(0, 5)), [1, 1, 1, 1, 1]);
+    assert.deepEqual(Array.from(slotFallback.mask.subarray(5, 15)), Array(10).fill(0));
   });
 });
